@@ -24,8 +24,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("orchestrator")
 
-PROCESSED = Path("data/processed")
-MODELS = Path("models")
+# 하드코딩 금지 — PROJECT_ROOT 기반 (다른 머신/CI 호환)
+from src.common.project_config import get_processed_dir, get_models_dir
+PROCESSED = get_processed_dir()
+MODELS = get_models_dir()
 
 
 def _check_phase1_outputs() -> None:

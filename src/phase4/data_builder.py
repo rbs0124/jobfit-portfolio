@@ -27,8 +27,12 @@ from torch_geometric.data import HeteroData
 
 logger = logging.getLogger(__name__)
 
-PROCESSED_DIR = Path("data/processed")
-MODEL_CONFIG_PATH = Path("config/model_config.json")
+# [데이터 경로 정책] 하드코딩 금지 — project_config 의 PROJECT_ROOT 기반 헬퍼 사용
+# 이유: data/ 폴더는 .gitignore 대상이라 다른 머신/CI 에서 위치가 달라질 수 있음.
+#       환경변수 또는 config/paths.json 로 override 가능.
+from src.common.project_config import get_processed_dir, PROJECT_ROOT
+PROCESSED_DIR = get_processed_dir()
+MODEL_CONFIG_PATH = PROJECT_ROOT / "config" / "model_config.json"
 
 
 def _load_n_clusters() -> int:
@@ -68,8 +72,16 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
     n_clusters = _load_n_clusters()
 
     # ── 1. Skill 노드 ─────────────────────────────────────────────────────
-    skill_embs = np.load(PROCESSED_DIR / "skill_embeddings.npy")
-    with open(PROCESSED_DIR / "canonical_skills.json", encoding="utf-8") as f:
+    # 데이터 미존재 시 명시적 FileNotFoundError ([데이터 경로 정책])
+    sbert_path = PROCESSED_DIR / "skill_embeddings.npy"
+    cano_path  = PROCESSED_DIR / "canonical_skills.json"
+    if not sbert_path.exists() or not cano_path.exists():
+        raise FileNotFoundError(
+            f"Phase 1 산출물 누락: {sbert_path} / {cano_path}\n"
+            "→ run_phase1.py 먼저 실행하거나 config/paths.json 의 processed_dir 확인."
+        )
+    skill_embs = np.load(sbert_path)
+    with open(cano_path, encoding="utf-8") as f:
         canonical_skills = json.load(f)
 
     # C15 정합성 검증: skill_embeddings.npy 의 i번째 행 == canonical_skills[i] 의 임베딩

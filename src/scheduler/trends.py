@@ -13,7 +13,9 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-CACHE_PATH = Path("data/processed/trends_cache.json")
+# 하드코딩 금지 — PROJECT_ROOT 기반
+from src.common.project_config import get_processed_dir
+CACHE_PATH = get_processed_dir() / "trends_cache.json"
 TOP_N = int(os.getenv("PYTRENDS_TOP_N", "50"))
 # D11: 한국 스킬명도 영문 표기(Python, React)가 일반적이지만, 한글 스킬이 섞이면 hl 영향.
 # 환경변수로 노출하여 운영자가 결정 가능. 기본은 en-US (스킬명 영문 기준).

@@ -25,8 +25,10 @@ logger = logging.getLogger("phase4_mock")
 from src.phase4.model import JobFitGNN, LinkPredictor
 from src.common.model_meta import ModelMeta, default_meta_path
 
-MODELS_DIR   = Path("models")
-PROCESSED    = Path("data/processed")
+# 하드코딩 금지 — PROJECT_ROOT 기반
+from src.common.project_config import get_processed_dir, get_models_dir
+MODELS_DIR = get_models_dir()
+PROCESSED  = get_processed_dir()
 MODELS_DIR.mkdir(exist_ok=True)
 
 

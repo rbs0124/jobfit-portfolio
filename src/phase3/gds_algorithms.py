@@ -170,7 +170,9 @@ def freeze_louvain(driver: Driver, out_path: Path | None = None) -> dict:
     Returns: {"n_clusters": int, "skills_frozen": int}
     """
     if out_path is None:
-        out_path = Path("data/processed/louvain_frozen.json")
+        # 하드코딩 금지 — PROJECT_ROOT 기반 (다른 머신/CI 호환)
+        from src.common.project_config import get_processed_dir
+        out_path = get_processed_dir() / "louvain_frozen.json"
 
     with driver.session() as session:
         rows = list(session.run(
@@ -202,7 +204,8 @@ def apply_frozen_louvain(driver: Driver, snapshot_path: Path | None = None) -> d
     Returns: {"applied": int}
     """
     if snapshot_path is None:
-        snapshot_path = Path("data/processed/louvain_frozen.json")
+        from src.common.project_config import get_processed_dir
+        snapshot_path = get_processed_dir() / "louvain_frozen.json"
 
     if not snapshot_path.exists():
         raise FileNotFoundError(f"동결 파일 없음: {snapshot_path} — freeze_louvain() 먼저 실행하세요")
