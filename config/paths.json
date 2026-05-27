@@ -1,0 +1,8 @@
+{
+  "_comment": "프로젝트 루트 기준 상대 경로. raw_data_path만 새 데이터셋 파일로 바꾸면 Phase1 재실행 가능.",
+  "raw_data_path": "data/raw/jobs.xlsx",
+  "processed_dir": "data/processed",
+  "models_dir": "models",
+  "logs_dir": "logs",
+  "dataset_schema_path": "config/dataset_schema.json"
+}

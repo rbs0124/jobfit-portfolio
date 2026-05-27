@@ -1,0 +1,87 @@
+# ─ Python ──────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# ─ 환경/시크릿 ─────────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ─ 대용량 모델 가중치 / 임베딩 ─────────────────────────────────────────────
+# 학습 산출물은 별도 스토리지 (또는 git-lfs)로 관리 권장. 기본은 미추적.
+models/*.pt
+models/*.npy
+models/*.pkl
+# ModelMeta 는 작아서 추적 (산출물 무결성 검증용)
+!models/model_meta.json
+
+# ─ 데이터 ──────────────────────────────────────────────────────────────────
+data/raw/
+data/processed/
+data/real_pool/
+data/backups/
+# 폴더 구조 유지용 .gitkeep 는 추적
+!data/**/.gitkeep
+
+# ─ Kaggle 원천 / 대용량 csv (어디에 있든) ──────────────────────────────────
+job_descriptions.csv
+*_descriptions.csv
+
+# ─ 시각화 산출물 (재생성 가능 — 추적 X) ────────────────────────────────────
+visualization/output/
+!visualization/output/.gitkeep
+
+# ─ OS / 패키지 설치 파일 ──────────────────────────────────────────────────
+*.exe
+*.msi
+*.zip
+*.tar.gz
+*.7z
+
+# ─ Neo4j dump ──────────────────────────────────────────────────────────────
+*.dump
+
+# ─ 프론트엔드 ──────────────────────────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.next/
+node_modules/
+
+# ─ IDE / OS ────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ─ 로그 / 임시 ─────────────────────────────────────────────────────────────
+*.log
+logs/
+tmp/
+.cache/
+
+# ─ Jupyter ─────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+
+# ─ Claude Code 로컬 설정 ───────────────────────────────────────────────────
+.claude/settings.local.json

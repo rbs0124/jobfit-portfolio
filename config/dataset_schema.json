@@ -1,0 +1,65 @@
+{
+  "_comment": "원본 데이터 컬럼명 → 내부 표준 컬럼명. 새 데이터셋은 source 후보만 맞추면 됩니다.",
+  "format_id": "kaggle_job_dataset_v1",
+  "columns": {
+    "job_id": {
+      "required": true,
+      "source": ["Job Id", "job_id", "jobId", "id"]
+    },
+    "job_title": {
+      "required": true,
+      "source": ["Job Title", "job_title", "title", "position"]
+    },
+    "role": {
+      "required": true,
+      "source": ["Role", "role", "job_role"]
+    },
+    "skills": {
+      "required": true,
+      "source": ["skills", "Skills", "skill", "required_skills", "tech_stack"]
+    },
+    "company": {
+      "required": true,
+      "source": ["Company", "company", "company_name", "employer"]
+    },
+    "company_size": {
+      "required": false,
+      "source": ["Company Size", "company_size", "employees"]
+    },
+    "job_description": {
+      "required": false,
+      "source": ["Job Description", "job_description", "description"]
+    },
+    "work_type": {
+      "required": false,
+      "source": ["Work Type", "work_type", "employment_type"]
+    },
+    "experience": {
+      "required": false,
+      "source": ["Experience", "experience", "years_experience"]
+    },
+    "qualifications": {
+      "required": false,
+      "source": ["Qualifications", "qualifications"]
+    },
+    "salary_range": {
+      "required": false,
+      "source": ["Salary Range", "salary_range", "salary"]
+    },
+    "country": {
+      "required": false,
+      "source": ["Country", "country"]
+    },
+    "job_posting_date": {
+      "required": false,
+      "source": ["Job Posting Date", "job_posting_date", "posted_at", "date"]
+    },
+    "company_profile": {
+      "required": false,
+      "source": ["Company Profile", "company_profile", "about_company"]
+    }
+  },
+  "filters": {
+    "min_skills_text_length": 5
+  }
+}
