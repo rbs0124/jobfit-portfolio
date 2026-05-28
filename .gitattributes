@@ -1,0 +1,25 @@
+# 줄바꿈 통일 — Windows/macOS/Linux 협업 시 CRLF↔LF 자동 변환
+* text=auto eol=lf
+
+# Windows 전용은 CRLF 유지
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# 바이너리 명시 (diff/merge 제외)
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.7z    binary
+*.npy   binary
+*.pkl   binary
+*.pt    binary
+*.pth   binary
+*.safetensors binary
+*.dump  binary
+*.gexf  binary
