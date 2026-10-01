@@ -17,30 +17,36 @@ htmlcov/
 dist/
 build/
 
-# ─ 환경/시크릿 ─────────────────────────────────────────────────────────────
+# ─ 환경/시크릿 (세팅 브랜치에서도 절대 포함 안 함) ───────────────────────────
 .env
 .env.local
 .env.*.local
 *.pem
 *.key
 
-# ─ 대용량 모델 가중치 / 임베딩 ─────────────────────────────────────────────
-# 학습 산출물은 별도 스토리지 (또는 git-lfs)로 관리 권장. 기본은 미추적.
-models/*.pt
-models/*.npy
-models/*.pkl
-# ModelMeta 는 작아서 추적 (산출물 무결성 검증용)
-!models/model_meta.json
+# ─ [세팅 브랜치 임시 완화] 대용량 모델 가중치 / 임베딩 ──────────────────────
+# 원래는 models/*.pt, *.npy, *.pkl 전부 미추적이지만, 데스크탑 동기화를 위해
+# 이 브랜치에서는 GitHub 100MB 제한에 걸리지 않는 파일만 임시로 포함한다.
+# embeddings.npy(~122MB)만 제한 초과로 계속 제외.
+models/embeddings.npy
 
-# ─ 데이터 ──────────────────────────────────────────────────────────────────
-data/raw/
-data/processed/
-data/real_pool/
+# ─ [세팅 브랜치 임시 완화] 데이터 ────────────────────────────────────────────
+# 원래는 data/raw/, data/processed/, data/real_pool/ 전부 미추적이지만,
+# 이 브랜치에서는 Phase1 산출물(data/processed/*)과 크롤링 풀(data/real_pool/*)을
+# 포함해서 새 데스크탑에서 Phase1을 처음부터 다시 돌릴 필요가 없게 한다.
+# data/raw/ 원본은 용량이 너무 커서(1.7GB) 계속 제외 — Kaggle에서 재다운로드 필요.
+# data/raw/archive/의 두 파일 중 naukri_data_scientist.csv(23MB)만 포함,
+# naukri_software_engineer.csv(134MB)는 100MB 제한 초과로 계속 제외.
+data/raw/*
+!data/raw/.gitkeep
+!data/raw/archive/
+data/raw/archive/*
+!data/raw/archive/naukri_data_scientist.csv
 data/backups/
 # 폴더 구조 유지용 .gitkeep 는 추적
 !data/**/.gitkeep
 
-# ─ Kaggle 원천 / 대용량 csv (어디에 있든) ──────────────────────────────────
+# ─ Kaggle 원천 / 대용량 csv (어디에 있든, 이중 안전장치) ────────────────────
 job_descriptions.csv
 *_descriptions.csv
 
