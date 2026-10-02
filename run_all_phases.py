@@ -58,10 +58,11 @@ def _check_phase3_outputs() -> None:
     driver = get_neo4j_driver()
     with driver.session() as s:
         with_imp = s.run(
-            "MATCH (s:Skill) WHERE s.importance_score IS NOT NULL RETURN count(s) AS n"
+            # v0.2: Phase2 가 0.0 / -1 로 초기화하므로 IS NOT NULL 로는 미실행을 못 잡음
+            "MATCH (s:Skill) WHERE s.importance_score > 0 RETURN count(s) AS n"
         ).single()["n"]
         with_cl = s.run(
-            "MATCH (s:Skill) WHERE s.cluster_id IS NOT NULL RETURN count(s) AS n"
+            "MATCH (s:Skill) WHERE s.cluster_id >= 0 RETURN count(s) AS n"
         ).single()["n"]
     if with_imp == 0 or with_cl == 0:
         raise RuntimeError(
@@ -99,6 +100,9 @@ def main():
     p.add_argument("--mock-phase4", action="store_true", help="Phase 4 mock(랜덤) 임베딩")
     p.add_argument("--no-phase2prime", action="store_true", help="Phase 2' 생략 (PREREQUISITE 없이)")
     p.add_argument("--epochs", type=int, default=100, help="Phase 4 epoch")
+    p.add_argument("--sources", action="store_true", help="Phase 1 을 config/sources.json 다중 소스 모드로 (v0.2)")
+    p.add_argument("--no-gemini", action="store_true", help="Phase 1 Gemini fallback 끔")
+    p.add_argument("--phase4-args", default="", help='Phase 4 추가 인자 (예: "--select-by last --seed 43")')
     args = p.parse_args()
 
     py = sys.executable
@@ -106,7 +110,12 @@ def main():
     # ── Phase 1 ──────────────────────────────────────────────────────────
     logger.info("=" * 60)
     logger.info("Phase 1: 데이터 정제 + SBERT 임베딩")
-    _run([py, "run_phase1.py"])
+    cmd1 = [py, "run_phase1.py"]
+    if args.sources:
+        cmd1.append("--sources")
+    if args.no_gemini:
+        cmd1.append("--no-gemini")
+    _run(cmd1)
     _check_phase1_outputs()
 
     # ── Phase 2 ──────────────────────────────────────────────────────────
@@ -144,7 +153,7 @@ def main():
         _run([py, "run_phase4_mock.py"])
     else:
         logger.info(f"Phase 4 Real 학습: epochs={args.epochs}")
-        _run([py, "run_phase4.py", "--epochs", str(args.epochs)])
+        _run([py, "run_phase4.py", "--epochs", str(args.epochs), *args.phase4_args.split()])
 
     # ── 최종 검증 ─────────────────────────────────────────────────────────
     logger.info("=" * 60)

@@ -89,7 +89,7 @@ def main():
     )
     loo_results["eval_mode"] = "smart_relevant" if smart_relevant else "legacy_inflated"
     logger.info(f"샘플 수: {loo_results.get('n_samples', 0)}")
-    for model in ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage"]:
+    for model in ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage", "V4_pure"]:
         scores = loo_results.get(model, {})
         logger.info(f"  {model}: {scores}")
 
@@ -115,8 +115,8 @@ def _print_summary(tc: dict, loo: dict):
     print("📊 Ablation Study 결과 요약")
     print("=" * 60)
 
-    models = ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage"]
-    labels = ["V1 키워드", "V2 Jaccard", "V3 가중치Jaccard", "V4 GraphSAGE"]
+    models = ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage", "V4_pure"]
+    labels = ["V1 키워드", "V2 Jaccard", "V3 가중치Jaccard", "V4 GraphSAGE", "V4 GNN만(재정렬X)"]
 
     print("\n[테스트케이스 기반]")
     print(f"{'모델':<20} {'P@5':>8} {'P@10':>8} {'NDCG@10':>10}")

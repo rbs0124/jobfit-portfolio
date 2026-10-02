@@ -7,6 +7,14 @@ Phase 4: Neo4j → PyG HeteroData 변환
   Company : [업종 임베딩(20d) + 규모(4d) + 공고수(1d) + cluster_vec(n_clusters d)]
   User    : 스킬 임베딩 평균 (서빙 시 동적 계산, 학습 시 미포함)
 
+v0.2 변경점
+  - 피처 스케일: Company job_count 원값(평균 ~200) → log1p + 열 표준화 / Job TF-IDF·SVD → 평균 제거 + 전역 스케일
+    (모든 노드 임베딩이 한 방향으로 쏠리는 붕괴(평균 방향 길이 0.9998)의 유력 원인 제거)
+  - Skill cluster_id: id/max 연속값(의미 없는 순서) → 연속 재번호 후 one-hot
+  - Phase3 미실행 가드: 초기값(importance 0.0, cluster -1)도 '미실행'으로 판정 (기존엔 None 만 검사해서 경고가 안 떴음)
+  - group split 기준 선택: JOBFIT_GROUP_MODE = auto(기본) | title | company_title | template
+  - PREFERS 엣지는 REQUIRES 관계에 합쳐 메시지 전달·링크예측 positive 로 사용 (가중 구분은 V3/서빙에서)
+
 엣지:
   (Job, REQUIRES, Skill)      ← positive
   (Company, HIRES, Job)
@@ -16,6 +24,7 @@ Phase 4: Neo4j → PyG HeteroData 변환
 import json
 import logging
 import pickle
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -108,16 +117,16 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
         )
         db_skills = {r["name"]: dict(r) for r in skill_rows}
 
-    # E2: importance_score + cluster_id_norm을 SBERT 임베딩에 append
-    # L4: Phase 3 미실행 시 NULL → silent zero feature가 되므로 명시적 측정/경고
-    null_importance = sum(
-        1 for s in canonical_skills
-        if s in db_skills and (db_skills[s].get("score") is None)
-    )
-    null_cluster = sum(
-        1 for s in canonical_skills
-        if s in db_skills and (db_skills[s].get("cluster_id") is None)
-    )
+    # E2: importance_score + cluster 피처를 SBERT 임베딩에 append
+    # v0.2: Phase2 가 importance_score=0.0, cluster_id=-1 로 초기화하므로 그 값도 '미실행'으로 판정
+    def _missing_score(v):
+        return v is None or float(v) == 0.0
+
+    def _missing_cluster(v):
+        return v is None or int(v) < 0
+
+    null_importance = sum(1 for s in canonical_skills if s in db_skills and _missing_score(db_skills[s].get("score")))
+    null_cluster = sum(1 for s in canonical_skills if s in db_skills and _missing_cluster(db_skills[s].get("cluster_id")))
     not_in_db = sum(1 for s in canonical_skills if s not in db_skills)
     n_canonical = len(canonical_skills)
     if not_in_db:
@@ -127,54 +136,55 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
         )
     if null_importance > n_canonical * 0.3:
         logger.error(
-            f"importance_score NULL {null_importance}/{n_canonical}건 (>30%) — "
-            "Phase 3 (gds_algorithms) 미실행. E2 importance feature가 모두 0이 되어 "
-            "학습은 정상 진행되지만 새 feature 효과는 0. Phase 3 먼저 실행 권장."
+            f"importance_score 미계산 {null_importance}/{n_canonical}건 (>30%) — Phase 3 미실행 가능성. "
+            "run_phase3.py 를 먼저 실행하세요."
         )
     if null_cluster > n_canonical * 0.3:
         logger.error(
-            f"cluster_id NULL {null_cluster}/{n_canonical}건 (>30%) — "
-            "Phase 3 Louvain 미실행. cluster_norm feature 모두 0."
+            f"cluster_id 미계산 {null_cluster}/{n_canonical}건 (>30%) — Phase 3 Louvain 미실행 가능성."
         )
 
-    # canonical_skills 순서로 importance/cluster 정렬
-    max_importance = max(
-        (db_skills[s].get("score") or 0.0 for s in canonical_skills if s in db_skills),
-        default=1.0,
-    ) or 1.0
-    max_cluster = max(
-        (db_skills[s].get("cluster_id") or 0 for s in canonical_skills if s in db_skills),
-        default=1,
-    ) or 1
+    # importance: Weighted Degree 는 극단적으로 치우침 → log1p 후 최대값 정규화
+    raw_imp = [
+        0.0 if _missing_score(db_skills.get(s, {}).get("score")) else float(db_skills[s]["score"])
+        for s in canonical_skills
+    ]
+    imp = np.log1p(np.asarray(raw_imp, dtype=np.float64))
+    imp = imp / (imp.max() if imp.max() > 0 else 1.0)
 
-    extra_feats = []
-    for name in canonical_skills:
-        info = db_skills.get(name, {})
-        importance_norm = float(info.get("score") or 0.0) / max_importance
-        cluster_norm    = float(info.get("cluster_id") or 0) / max_cluster
-        extra_feats.append([importance_norm, cluster_norm])
+    # cluster: Louvain community id 는 비연속 정수 → 연속 재번호 후 one-hot (미계산은 0 벡터)
+    MAX_CLUSTER_ONEHOT = 64
+    raw_cl = [db_skills.get(s, {}).get("cluster_id") for s in canonical_skills]
+    cl_freq = Counter(int(c) for c in raw_cl if not _missing_cluster(c))
+    # 큰 클러스터부터 번호 부여 → 64개 초과 시 '기타' 칸에는 작은 클러스터만 모임
+    valid = sorted(cl_freq, key=lambda c: (-cl_freq[c], c))
+    if len(valid) > MAX_CLUSTER_ONEHOT:
+        logger.warning(f"클러스터 {len(valid)}개 > {MAX_CLUSTER_ONEHOT} — 초과분은 마지막 칸(기타)으로 합침")
+    cl_index = {c: min(i, MAX_CLUSTER_ONEHOT - 1) for i, c in enumerate(valid)}
+    n_cl = max(1, min(len(valid), MAX_CLUSTER_ONEHOT))
+    cl_onehot = np.zeros((n_canonical, n_cl), dtype=np.float32)
+    for i, c in enumerate(raw_cl):
+        if not _missing_cluster(c):
+            cl_onehot[i, cl_index[int(c)]] = 1.0
 
-    extra_tensor = torch.tensor(extra_feats, dtype=torch.float)  # (N_skills, 2)
-    skill_feat   = torch.cat(
-        [torch.tensor(skill_embs, dtype=torch.float), extra_tensor], dim=1
-    )  # (N_skills, 386)
+    extra = np.hstack([imp[:, None].astype(np.float32), cl_onehot])
+    skill_feat = torch.cat(
+        [torch.tensor(skill_embs, dtype=torch.float), torch.tensor(extra, dtype=torch.float)], dim=1
+    )  # (N_skills, 384 + 1 + n_cl)
 
     # ── 2. Job 노드 (TF-IDF + SVD 128d) ───────────────────────────────────
     with driver.session() as session:
         job_rows = list(session.run(
             "MATCH (j:Job) RETURN j.job_id AS job_id, j.title AS title, "
             "j.description AS description, j.category AS category, "
-            "j.company AS company ORDER BY j.job_id"
+            "j.company AS company, coalesce(j.source, 'kaggle') AS source ORDER BY j.job_id"
         ))
 
     job_ids = [r["job_id"] for r in job_rows]
     job_to_idx = {jid: i for i, jid in enumerate(job_ids)}
     job_categories = [r["category"] for r in job_rows]
 
-    # Group split용 job_groups (company × title_template 해시). 호환성 유지:
-    # 기존 node_id_map에 키만 추가하므로 기존 train·서빙 코드는 영향 0.
-    from src.phase4.splitter import job_group_id
-    job_groups = [job_group_id(r.get("company"), r.get("title")) for r in job_rows]
+    job_sources = [r["source"] for r in job_rows]
 
     descriptions = [
         f"{r['title']} {r['description'] or ''}" for r in job_rows
@@ -192,11 +202,15 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
     # 추가 한계 (A1-6 한국어): stop_words="english" 가 한국어 description 대부분을 의미 없게
     # 만든다. multilingual SBERT 기반 Job feature 는 REFACTORING_PROPOSAL Step 3.
     if len(descriptions) >= 2:
-        n_components = min(128, len(descriptions) - 1)
         tfidf = TfidfVectorizer(max_features=500, stop_words="english")
         tfidf_mat = tfidf.fit_transform(descriptions)
+        # TruncatedSVD 는 n_components < n_features 필요 (어휘가 작은 데이터/스모크 테스트 대비)
+        n_components = max(1, min(128, len(descriptions) - 1, tfidf_mat.shape[1] - 1))
         svd = TruncatedSVD(n_components=n_components, random_state=42)
         job_mat = svd.fit_transform(tfidf_mat)
+        # v0.2: TF-IDF 는 음수가 없어 비중심화 SVD 첫 성분이 '모든 문서 공통 방향' → 평균 제거 + 전역 스케일
+        job_mat = job_mat - job_mat.mean(axis=0, keepdims=True)
+        job_mat = job_mat / (job_mat.std() + 1e-6)
         # 128d로 패딩
         if job_mat.shape[1] < 128:
             pad = np.zeros((job_mat.shape[0], 128 - job_mat.shape[1]))
@@ -221,7 +235,7 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
     for r in company_rows:
         industry_vec = _industry_to_vec(r["industry"] or "Other")   # 20d
         size_vec = list(r["size_vec"] or [0.0, 0.0, 0.0, 0.0])       # 4d
-        job_count = [float(r["job_count"] or 1)]                      # 1d
+        job_count = [float(np.log1p(r["job_count"] or 1))]            # 1d (v0.2: log1p)
         cluster_vec = list(r["cluster_vec"] or [0.0] * n_clusters)   # n_clusters d
         if len(cluster_vec) < n_clusters:
             cluster_vec += [0.0] * (n_clusters - len(cluster_vec))
@@ -230,12 +244,15 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
         company_feats.append(feat)
 
     company_feat = torch.tensor(company_feats, dtype=torch.float)
+    if company_feat.shape[0] > 1:
+        # v0.2: 열 표준화 — job_count 원값이 다른 0~1 피처를 압도해 모든 공고에 공통 성분을 주입하던 문제
+        company_feat = (company_feat - company_feat.mean(0)) / (company_feat.std(0) + 1e-6)
 
     # ── 4. 엣지 인덱스 ────────────────────────────────────────────────────
     with driver.session() as session:
         req_rows = list(session.run(
-            "MATCH (j:Job)-[:REQUIRES]->(s:Skill) "
-            "RETURN j.job_id AS job_id, s.name AS skill"
+            "MATCH (j:Job)-[:REQUIRES|PREFERS]->(s:Skill) "
+            "RETURN DISTINCT j.job_id AS job_id, s.name AS skill ORDER BY job_id, skill"
         ))
         hires_rows = list(session.run(
             "MATCH (c:Company)-[:HIRES]->(j:Job) "
@@ -280,6 +297,10 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
         if r["src"] in skill_to_idx and r["dst"] in skill_to_idx:
             pre_src.append(skill_to_idx[r["src"]])
             pre_dst.append(skill_to_idx[r["dst"]])
+
+    # ── 4b. Group split 기준 (v0.2) ────────────────────────────────────────
+    from src.phase4.splitter import build_job_groups
+    job_groups, group_mode = build_job_groups(job_rows, req_rows)
 
     # ── 5. HeteroData 조립 ────────────────────────────────────────────────
     data = HeteroData()
@@ -332,7 +353,9 @@ def build_hetero_data(driver: Driver) -> tuple[HeteroData, dict]:
         "job": job_to_idx,
         "company": company_to_idx,
         "job_categories": job_categories,
-        "job_groups": job_groups,             # NEW: group split용. trainer가 옵션으로 사용
+        "job_groups": job_groups,             # group split용
+        "group_mode": group_mode,
+        "job_sources": job_sources,
         "canonical_skills": canonical_skills,
     }
 

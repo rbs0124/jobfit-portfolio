@@ -59,7 +59,9 @@ env_checks = {
 for k, v in env_checks.items():
     ok = bool(v and v != "change_this_to_a_long_random_string")
     warn = " (기본값 — 변경 권장)" if v == "change_this_to_a_long_random_string" else ""
-    check(k, ok, (v[:20] + "..." if v and len(v) > 20 else v or "없음") + warn)
+    secret = k in ("NEO4J_PASSWORD", "POSTGRES_URL", "GEMINI_API_KEY", "SECRET_KEY")
+    shown = ("설정됨(" + str(len(v)) + "자, 값 숨김)" if secret else (v[:20] + "..." if len(v) > 20 else v)) if v else "없음"
+    check(k, ok, shown + warn)  # v0.2: 비밀값 앞 20자 출력 금지
 
 # ── 3. Neo4j 연결 + 데이터 ────────────────────────────────────────────────────
 section("3. Neo4j")

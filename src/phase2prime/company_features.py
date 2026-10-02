@@ -14,7 +14,9 @@ from pathlib import Path
 from neo4j import Driver
 
 logger = logging.getLogger(__name__)
-MODEL_CONFIG_PATH = Path("config/model_config.json")
+from src.common.project_config import PROJECT_ROOT
+
+MODEL_CONFIG_PATH = PROJECT_ROOT / "config" / "model_config.json"  # v0.2: 실행 위치와 무관하게
 
 
 def _load_n_clusters() -> int:
@@ -35,7 +37,7 @@ def compute_company_cluster_vectors(driver: Driver) -> int:
         # 회사별 스킬 cluster_id 목록 조회
         results = session.run(
             """
-            MATCH (c:Company)-[:HIRES]->(j:Job)-[:REQUIRES]->(s:Skill)
+            MATCH (c:Company)-[:HIRES]->(j:Job)-[:REQUIRES|PREFERS]->(s:Skill)
             WHERE s.cluster_id IS NOT NULL AND s.cluster_id >= 0
             RETURN c.name AS company, collect(s.cluster_id) AS cluster_ids
             """
@@ -46,9 +48,15 @@ def compute_company_cluster_vectors(driver: Driver) -> int:
         logger.warning("Company-Skill 경로 없음 — cluster_vec 계산 불가")
         return 0
 
+    # v0.2: Louvain community id 는 비연속 값(예: 37, 1890)일 수 있음 → 기존 range(n_clusters) 인덱싱은
+    #       대부분 회사가 0 벡터가 되는 버그. 등장 id 를 정렬해 0..K-1 로 재번호 (consecutiveIds 적용 후엔 항등).
+    distinct = sorted({int(c) for _, ids in companies for c in ids})
+    remap = {c: i for i, c in enumerate(distinct)}
+    if len(distinct) > n_clusters:
+        logger.warning(f"클러스터 id {len(distinct)}종 > n_clusters={n_clusters} — 초과분 잘림. run_phase3.py --refreeze 권장")
     records = []
     for company, cluster_ids in companies:
-        counts = Counter(cluster_ids)
+        counts = Counter(remap[int(c)] for c in cluster_ids)
         total = sum(counts.values()) or 1
         vec = [counts.get(i, 0) / total for i in range(n_clusters)]
         records.append({"name": company, "cluster_vec": vec})

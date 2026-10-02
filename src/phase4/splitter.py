@@ -19,8 +19,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 import numpy as np
@@ -44,6 +45,89 @@ def job_group_id(company: str | None, title: str | None) -> str:
     """(company, title_template) → 16자 안정 hash."""
     key = f"{(company or '').strip().lower()}::{_title_template_key(title or '')}"
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+# ── Group 단위 생성 (v0.2) ─────────────────────────────────────────────
+def build_job_groups(job_rows: list, req_rows: list, mode: str | None = None) -> tuple[list[str], str]:
+    """
+    group split 단위 생성 (v0.2).
+
+    mode (JOBFIT_GROUP_MODE):
+      title         : 직무명 템플릿만 (v0.1 의 실제 동작 — Job.company 누락 버그로 이렇게 돌았음)
+      company_title : (회사 × 직무명) — 실데이터용. Kaggle 에 쓰면 같은 템플릿이 여러 회사에 걸쳐 train/val 양쪽에 들어가 누수
+      template      : 직무명 ∪ 스킬셋 을 union-find 로 묶음 — Kaggle 처럼 템플릿 복제 데이터용 (가장 엄격)
+      auto (기본)   : source == 'kaggle' 인 공고는 template, 그 외(실데이터)는 company_title
+    """
+    mode = (mode or os.getenv("JOBFIT_GROUP_MODE", "auto")).strip().lower()
+    if mode not in ("auto", "title", "company_title", "template"):
+        raise ValueError(f"JOBFIT_GROUP_MODE={mode} — auto|title|company_title|template 중 하나")
+
+    job_sk: dict[str, set] = defaultdict(set)
+    for r in req_rows:
+        job_sk[r["job_id"]].add(r["skill"])
+
+    parent: dict[str, str] = {}
+
+    def _find(x: str) -> str:
+        parent.setdefault(x, x)
+        root = x
+        while parent[root] != root:
+            root = parent[root]
+        while parent[x] != root:
+            parent[x], x = root, parent[x]
+        return root
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    def _uses_template(r) -> bool:
+        if mode == "template":
+            return True
+        if mode == "auto":
+            return (r.get("source") or "kaggle") == "kaggle"
+        return False
+
+    def _keys(r) -> tuple[str, str | None, str | None]:
+        src = r.get("source") or "kaggle"
+        t = _title_template_key(r.get("title") or "")
+        sk = "|".join(sorted(job_sk.get(r["job_id"], ())))
+        # 빈 키(직무명 없음 / 스킬 없음)로 무관한 공고들이 한 그룹에 묶이지 않도록 None 처리
+        return src, (f"{src}|T:{t}" if t else None), (f"{src}|S:{sk}" if sk else None)
+
+    for r in job_rows:
+        if _uses_template(r):
+            src, t_key, s_key = _keys(r)
+            if t_key and s_key:
+                _union(t_key, s_key)
+
+    groups = []
+    for r in job_rows:
+        if _uses_template(r):
+            src, t_key, s_key = _keys(r)
+            anchor = t_key or s_key or f"{src}|J:{r['job_id']}"
+            groups.append("tpl:" + _find(anchor))
+        elif mode == "title":
+            groups.append(job_group_id(None, r.get("title")))
+        else:  # company_title (또는 auto 의 실데이터)
+            company = r.get("company") or ""
+            if not company:
+                company = f"__nocompany__{r['job_id']}"  # 회사 정보 없으면 공고 단독 그룹
+            groups.append(job_group_id(company, r.get("title")))
+
+    n_groups = len(set(groups))
+    cnt = Counter(groups)
+    logger.info(
+        f"Group mode={mode}: n_groups={n_groups}, 최대 그룹 크기={max(cnt.values()) if cnt else 0}, "
+        f"공고 {len(groups)}건"
+    )
+    if n_groups < 30:
+        logger.warning(
+            f"그룹 {n_groups}개 — 검증 그룹이 너무 적어 일반화 지표를 신뢰하기 어려움 (데이터 다양성 부족)"
+        )
+    return groups, mode
+
 
 
 # ── Split ──────────────────────────────────────────────────────────────

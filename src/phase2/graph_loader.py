@@ -3,7 +3,7 @@ Phase 2 - 그래프 노드/엣지 적재
 노드: Company, Job, Skill, User
 엣지:
   (Job)-[:REQUIRES {weight:1.0}]->(Skill)
-  (Job)-[:PREFERS  {weight:0.5}]->(Skill)    ← 데이터에 구분 없으므로 전부 REQUIRES
+  (Job)-[:PREFERS  {weight:0.5}]->(Skill)    ← v0.2: 'canonical_preferred_skills' 컬럼이 있는 소스(Dice 등)만 생성
   (Company)-[:HIRES]->(Job)
   (Skill)-[:CO_OCCURS {count:n}]->(Skill)    ← ON CREATE/ON MATCH 패턴
   (Skill)-[:rev_REQUIRES]->(Job)             ← PyG 역방향
@@ -36,6 +36,18 @@ from src.common.dataset_schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _as_list(v) -> list:
+    return list(v) if isinstance(v, (list, tuple, set)) else []
+
+
+def _clean_str(v) -> str:
+    """NaN/None/'nan' → '' (str(NaN) 이 'nan' 이 되어 '회사명 nan' 이 생기던 문제)."""
+    if v is None:
+        return ""
+    s = str(v).strip()
+    return "" if s.lower() in ("nan", "none", "null") else s
 
 
 # ── 회사 규모 구간 binning ───────────────────────────────────────────────────
@@ -73,13 +85,19 @@ _INDUSTRY_MAP = {
     "telecom": "Telecom", "telecommunications": "Telecom",
 }
 
+_INDUSTRY_PATTERNS = [
+    (re.compile(r"\b" + re.escape(k.strip()) + r"\b"), v) for k, v in _INDUSTRY_MAP.items()
+]
+
+
 def _extract_industry(row: pd.Series) -> str:
+    """v0.2: 단어 경계 매칭. 기존 부분문자열 매칭은 'it ' 'services' 등이 거의 모든 공고에 걸려 오분류."""
     text = " ".join([
         str(row.get(COMPANY_PROFILE, "")),
         str(row.get(JOB_DESCRIPTION, "")),
     ]).lower()
-    for keyword, industry in _INDUSTRY_MAP.items():
-        if keyword in text:
+    for pattern, industry in _INDUSTRY_PATTERNS:
+        if pattern.search(text):
             return industry
     return "Other"
 
@@ -152,7 +170,12 @@ def load_company_nodes(driver: Driver, df: pd.DataFrame) -> None:
 
 
 def load_job_nodes(driver: Driver, df: pd.DataFrame, batch_size: int = 2000) -> None:
-    """Job 노드 MERGE (배치 처리)"""
+    """Job 노드 MERGE (배치 처리).
+
+    v0.2 버그 수정: records 에 company 를 넣고도 SET 절에서 빠져 있어 Job.company 가 항상 NULL 이었음.
+    → data_builder 의 group key 가 (company × title) 가 아니라 title 만으로 만들어져 그룹 23개로 붕괴.
+    source(데이터 출처)도 함께 저장 — 병합 데이터에서 group 기준/분석에 사용.
+    """
     records = []
     for _, row in df.iterrows():
         job_id = str(row.get(JOB_ID, "")).strip()
@@ -163,7 +186,8 @@ def load_job_nodes(driver: Driver, df: pd.DataFrame, batch_size: int = 2000) -> 
             "title": str(row.get(JOB_TITLE, "")),
             "role": str(row.get(ROLE, "")),
             "category": str(row.get("category", "Unknown")),
-            "company": str(row.get(COMPANY, "")),
+            "company": _clean_str(row.get(COMPANY, "")),
+            "source": _clean_str(row.get("source", "kaggle")) or "kaggle",
             "work_type": str(row.get(WORK_TYPE, "")),
             "experience": str(row.get(EXPERIENCE, "")),
             "country": str(row.get(COUNTRY, "")),
@@ -185,7 +209,9 @@ def load_job_nodes(driver: Driver, df: pd.DataFrame, batch_size: int = 2000) -> 
                     j.experience   = r.experience,
                     j.country      = r.country,
                     j.salary_range = r.salary_range,
-                    j.description  = r.description
+                    j.description  = r.description,
+                    j.company      = r.company,
+                    j.source       = r.source
                 """,
                 records=chunk,
             )
@@ -220,9 +246,9 @@ def load_hires_edges(driver: Driver, df: pd.DataFrame, batch_size: int = 5000) -
 
 def load_requires_edges(driver: Driver, df: pd.DataFrame, batch_size: int = 5000) -> None:
     """
-    (Job)-[:REQUIRES {weight:1.0}]->(Skill)
-    현재 데이터는 REQUIRES/PREFERS 구분 없으므로 전부 REQUIRES.
+    (Job)-[:REQUIRES {weight:1.0}]->(Skill)  — 'canonical_skills' 컬럼 (필수 스킬)
     동시에 역방향 (Skill)-[:rev_REQUIRES]->(Job) 생성. (배치 처리)
+    우대 스킬은 load_prefers_edges 참고.
     """
     records = []
     for _, row in df.iterrows():
@@ -248,6 +274,44 @@ def load_requires_edges(driver: Driver, df: pd.DataFrame, batch_size: int = 5000
     logger.info(f"REQUIRES + rev_REQUIRES 엣지 {len(records)}개 적재 완료")
 
 
+def load_prefers_edges(driver: Driver, df: pd.DataFrame, batch_size: int = 5000) -> int:
+    """
+    v0.2: (Job)-[:PREFERS {weight:0.5}]->(Skill)
+    'canonical_preferred_skills' 컬럼이 있는 행만 (Dice Optional Skills 등). 필수 스킬과 겹치면 생략.
+    역방향 엣지는 만들지 않음 — GNN 은 data_builder 에서 REQUIRES 와 합쳐 메시지 전달에 사용.
+    """
+    if "canonical_preferred_skills" not in df.columns:
+        logger.info("PREFERS: canonical_preferred_skills 컬럼 없음 → 건너뜀")
+        return 0
+    records = []
+    for _, row in df.iterrows():
+        job_id = str(row.get(JOB_ID, "")).strip()
+        required = set(_as_list(row.get("canonical_skills", [])))
+        for skill in _as_list(row.get("canonical_preferred_skills")):
+            if skill not in required:
+                records.append({"job_id": job_id, "skill": skill})
+    with driver.session() as session:
+        for i in range(0, len(records), batch_size):
+            session.run(
+                """
+                UNWIND $records AS r
+                MATCH (j:Job {job_id: r.job_id})
+                MATCH (s:Skill {name: r.skill})
+                MERGE (j)-[:PREFERS {weight: 0.5}]->(s)
+                """,
+                records=records[i: i + batch_size],
+            )
+    logger.info(f"PREFERS 엣지 {len(records)}개 적재 완료")
+    return len(records)
+
+
+def _posting_skills(row) -> list[str]:
+    """CO_OCCURS 계산용: 필수 + 우대 스킬 합집합."""
+    req = _as_list(row.get("canonical_skills", []))
+    pref = _as_list(row.get("canonical_preferred_skills", []))
+    return sorted(set(req) | set(pref))
+
+
 def load_cooccurs_edges(
     driver: Driver,
     df: pd.DataFrame,
@@ -265,8 +329,8 @@ def load_cooccurs_edges(
     """
     pair_counts: dict[tuple[str, str], int] = {}
     for _, row in df.iterrows():
-        skills = row.get("canonical_skills", [])
-        for a, b in combinations(sorted(set(skills)), 2):
+        skills = _posting_skills(row)
+        for a, b in combinations(skills, 2):
             pair_counts[(a, b)] = pair_counts.get((a, b), 0) + 1
 
     records = [
@@ -339,6 +403,7 @@ def load_all(
     load_job_nodes(driver, df, batch_size=job_batch)
     load_hires_edges(driver, df, batch_size=edge_batch)
     load_requires_edges(driver, df, batch_size=edge_batch)
+    load_prefers_edges(driver, df, batch_size=edge_batch)
     load_cooccurs_edges(driver, df, mode=mode)
     logger.info(f"=== Phase 2 load_all 완료 (mode={mode}) ===")
 
@@ -356,7 +421,7 @@ def rebuild_cooccurs_from_requires(driver: Driver, batch: int = 400) -> None:
         session.run("MATCH ()-[r:CO_OCCURS]->() DELETE r")
         rows = session.run(
             """
-            MATCH (j:Job)-[:REQUIRES]->(s:Skill)
+            MATCH (j:Job)-[:REQUIRES|PREFERS]->(s:Skill)
             RETURN j.job_id AS job_id, collect(DISTINCT s.name) AS skills
             """
         )

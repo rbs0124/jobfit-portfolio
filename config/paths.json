@@ -1,6 +1,6 @@
 {
-  "_comment": "프로젝트 루트 기준 상대 경로. raw_data_path만 새 데이터셋 파일로 바꾸면 Phase1 재실행 가능.",
-  "raw_data_path": "data/raw/jobs.xlsx",
+  "_comment": "프로젝트 루트 기준 상대 경로. v0.2: raw_data_path 를 실제 Kaggle 파일명(job_descriptions.csv)으로 수정 (기존 jobs.xlsx 는 존재하지 않는 파일). 다중 소스는 config/sources.json.",
+  "raw_data_path": "data/raw/job_descriptions.csv",
   "processed_dir": "data/processed",
   "models_dir": "models",
   "logs_dir": "logs",

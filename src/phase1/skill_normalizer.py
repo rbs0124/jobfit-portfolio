@@ -179,9 +179,15 @@ class SkillNormalizer:
         logger.info(f"정규화 시작: {len(all_raw_skills)}개 raw 스킬")
 
         # Step 1: whitelist 처리
+        # v0.2: set 순회 순서는 Python 해시 랜덤화로 실행마다 달라짐 → greedy 클러스터링 결과(표준 스킬 목록과
+        #       skill_embeddings 행 순서)가 매번 바뀌던 문제. 빈도 내림차순 → 이름순으로 고정
+        #       (자주 나오는 표기가 대표 스킬이 되도록).
+        from collections import Counter
+        freq = Counter(all_raw_skills)
+        ordered = sorted(freq.keys(), key=lambda s: (-freq[s], s))
         whitelist_mapped: dict[str, str] = {}
         remainder: list[str] = []
-        for skill in set(all_raw_skills):
+        for skill in ordered:
             canonical = apply_whitelist(skill)
             if canonical:
                 whitelist_mapped[skill] = canonical
@@ -263,11 +269,16 @@ class SkillNormalizer:
         mapped = self.skill_map.get(skill)
         if mapped:
             return mapped
-        # 대소문자 무관 skill_map 조회
-        skill_lower = skill.lower()
-        for raw, canon in self.skill_map.items():
-            if raw.lower() == skill_lower:
-                return canon
+        # 대소문자 무관 skill_map 조회 (v0.2: 매번 전체 순회하던 O(N) → 소문자 인덱스 캐시)
+        lower_map = getattr(self, "_lower_map", None)
+        if lower_map is None or getattr(self, "_lower_map_size", -1) != len(self.skill_map):
+            lower_map = {}
+            for raw, canon in self.skill_map.items():
+                lower_map.setdefault(raw.lower(), canon)
+            self._lower_map, self._lower_map_size = lower_map, len(self.skill_map)
+        hit = lower_map.get(skill.lower())
+        if hit:
+            return hit
         # 4. Fuzzy 매칭 (canonical_skills 전체 대상)
         fuzzy = _fuzzy_match(skill, self.canonical_skills, threshold=0.72)
         if fuzzy:

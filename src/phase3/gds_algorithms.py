@@ -104,7 +104,8 @@ def run_louvain(driver: Driver, seed: int = LOUVAIN_SEED) -> dict:
             """
             CALL gds.louvain.write($name, {
               relationshipWeightProperty: 'count',
-              writeProperty: 'cluster_id'
+              writeProperty: 'cluster_id',
+              consecutiveIds: true
             })
             YIELD nodePropertiesWritten, communityCount, computeMillis
             RETURN nodePropertiesWritten, communityCount, computeMillis
@@ -135,8 +136,8 @@ def save_model_config(n_clusters: int, louvain_seed: int = LOUVAIN_SEED) -> None
         with open(MODEL_CONFIG_PATH, encoding="utf-8") as f:
             existing = json.load(f)
 
-    # E7: prefers_weight 제거 — PREFERS 엣지는 사용하지 않음 (전부 REQUIRES로 통일)
-    # E2/E6: skill_embedding_dim=SBERT 출력(384), skill_feat_dim=SBERT+importance+cluster(386)
+    # v0.2: PREFERS 엣지는 우대 스킬이 있는 소스(Dice 등)에서만 생성됨 (graph_loader.load_prefers_edges)
+    # skill_feat_dim 은 클러스터 one-hot 때문에 가변 → Phase4 가 실제 값으로 덮어씀 (아래 386 은 초기값)
     existing.update({
         "n_clusters": n_clusters,
         "louvain_seed": louvain_seed,

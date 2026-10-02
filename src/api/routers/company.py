@@ -61,7 +61,7 @@ def company_jobs(
 ):
     """특정 기업의 공고 목록 + 필요 스킬."""
     query = """
-        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[:REQUIRES]->(s:Skill)
+        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[:REQUIRES|PREFERS]->(s:Skill)
         WITH j, collect(s.name) AS skills
         WHERE $cat IS NULL OR j.category = $cat
         RETURN j.job_id AS job_id, j.title AS title,
@@ -103,7 +103,7 @@ def analyze_company(
     # 기업 요구 스킬 집계 (중요도 가중)
     result = neo4j.run(
         """
-        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[r:REQUIRES]->(s:Skill)
+        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[r:REQUIRES|PREFERS]->(s:Skill)
         RETURN s.name AS skill,
                s.importance_score AS importance,
                count(j) AS job_count

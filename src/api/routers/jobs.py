@@ -82,12 +82,12 @@ def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list
     """
     result = neo4j.run(
         """
-        MATCH (j:Job)-[:REQUIRES]->(hit:Skill)
+        MATCH (j:Job)-[:REQUIRES|PREFERS]->(hit:Skill)
         WHERE hit.name IN $skills
         WITH j, count(DISTINCT hit) AS overlap
-        ORDER BY overlap DESC
+        ORDER BY overlap DESC, j.job_id
         LIMIT $k
-        MATCH (j)-[:REQUIRES]->(sk:Skill)
+        MATCH (j)-[:REQUIRES|PREFERS]->(sk:Skill)
         WITH j, collect(DISTINCT sk.name) AS job_skills
         RETURN j.job_id AS job_id, j.title AS title,
                j.category AS category, j.company AS company,
@@ -183,9 +183,9 @@ def match_jobs(
 
     result = neo4j.run(
         """
-        MATCH (j:Job)-[:REQUIRES]->(s:Skill)
+        MATCH (j:Job)-[:REQUIRES|PREFERS]->(s:Skill)
         WHERE j.job_id IN $job_ids
-        WITH j, collect(s.name) AS job_skills
+        WITH j, collect(DISTINCT s.name) AS job_skills
         RETURN j.job_id AS job_id, j.title AS title,
                j.category AS category, j.company AS company,
                j.salary_range AS salary_range, job_skills
@@ -197,7 +197,9 @@ def match_jobs(
     # Jaccard 재랭킹 (Exploit)
     _enrich_job_match_fields(jobs_data, user_set)
 
-    jobs_data.sort(key=lambda x: x["jaccard"], reverse=True)
+    # v0.2: 동점은 GNN 순위 → job_id 로 결정 (평가의 retrieve_v4_gnn 과 같은 규칙. 기존엔 Cypher 반환 순서에 좌우)
+    gnn_rank = {jid: r for r, jid in enumerate(top50_job_ids)}
+    jobs_data.sort(key=lambda x: (-x["jaccard"], gnn_rank.get(x["job_id"], 10**9), x["job_id"]))
 
     category_note = None
     if req.category:
@@ -309,8 +311,8 @@ def gap_analysis(
     # 공고 스킬 + 카테고리 + 스킬별 전역 요구 빈도(skill_df) 조회
     result = neo4j.run(
         """
-        MATCH (j:Job {job_id: $job_id})-[:REQUIRES]->(s:Skill)
-        OPTIONAL MATCH (s)<-[:REQUIRES]-(allj:Job)
+        MATCH (j:Job {job_id: $job_id})-[:REQUIRES|PREFERS]->(s:Skill)
+        OPTIONAL MATCH (s)<-[:REQUIRES|PREFERS]-(allj:Job)
         WITH j, s, count(DISTINCT allj) AS skill_df
         RETURN j.category AS category,
                s.name AS skill,

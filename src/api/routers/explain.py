@@ -50,12 +50,12 @@ def explain_job(
     canonical = normalizer.normalize_skill_list(req.skills)
     user_set = set(canonical)
 
-    # 공고 스킬 조회 (E7: PREFERS 엣지 미존재 — REQUIRES만 사용)
+    # 공고 스킬 조회 (v0.2: REQUIRES + PREFERS — 우대 스킬은 type/weight 로 구분)
     result = neo4j.run(
         """
-        MATCH (j:Job {job_id: $jid})-[r:REQUIRES]->(s:Skill)
+        MATCH (j:Job {job_id: $jid})-[r:REQUIRES|PREFERS]->(s:Skill)
         RETURN j.title AS title, j.category AS category,
-               s.name AS skill, r.weight AS weight,
+               s.name AS skill, r.weight AS weight, type(r) AS rel_type,
                s.importance_score AS importance
         """,
         jid=req.job_id,
@@ -112,12 +112,12 @@ def explain_job(
             "importance": round(info.get("importance") or 0.0, 3),
         })
 
-    # REQUIRES 엣지 (E7: PREFERS 제거)
+    # REQUIRES / PREFERS 엣지
     for name, info in job_skills.items():
         edges.append({
             "from": f"job:{req.job_id}",
             "to": f"skill:{name}",
-            "type": "REQUIRES",
+            "type": info.get("rel_type") or "REQUIRES",
             "weight": info.get("weight", 1.0),
         })
 

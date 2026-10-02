@@ -4,6 +4,10 @@ Phase 4: GNN 학습 실행 스크립트
 실행:
   python run_phase4.py
   python run_phase4.py --epochs 200
+  python run_phase4.py --epochs 300 --select-by last          # 붕괴 진단 (조기종료 없이 끝까지)
+  python run_phase4.py --predictor mlp --patience 10           # v0.1 G1 재현
+  python run_phase4.py --legacy-split --epochs 300 --select-by last   # G4 재현 (template 누수 있음)
+  JOBFIT_GROUP_MODE=template python run_phase4.py              # 그룹 기준 지정 (auto|title|company_title|template)
 
 산출물 (models/):
   - weights.pt                          (모델 가중치)
@@ -13,6 +17,8 @@ Phase 4: GNN 학습 실행 스크립트
   - skill_embeddings_train_only.npy     (N_skills × 128, 평가용)
   - node_id_map.pkl                     (노드 ID 매핑 + job_groups)
   - model_meta.json                     (E13: 아티팩트 무결성 메타데이터)
+  - split_info.json                     (v0.2: 분할 정보 + 검증 그룹 공고 목록 + 최종 붕괴 지표)
+  - training_log.json                   (v0.2: epoch 별 loss / 붕괴 지표)
 """
 
 import argparse
@@ -42,7 +48,15 @@ def get_driver():
     return GraphDatabase.driver(uri, auth=(user, password))
 
 
-def run(epochs: int = 100, use_group_split: bool = True) -> None:
+def run(
+    epochs: int = 100,
+    use_group_split: bool = True,
+    predictor: str = "cosine",
+    select_by: str = "val_loss",
+    patience: int = 10,
+    seed: int = 42,
+    lr: float = 1e-3,
+) -> None:
     """
     C6/C15 수정: default 를 group split ON 으로 변경.
     이전(False)은 random pair split 으로 template leakage 발생 → inflated metric.
@@ -71,6 +85,11 @@ def run(epochs: int = 100, use_group_split: bool = True) -> None:
         epochs=epochs,
         device_str=_device,
         use_group_split=use_group_split,
+        predictor_kind=predictor,
+        select_by=select_by,
+        patience=patience,
+        seed=seed,
+        lr=lr,
     )
 
     # ── 저장 ──────────────────────────────────────────────────────────────
@@ -110,7 +129,7 @@ def run(epochs: int = 100, use_group_split: bool = True) -> None:
                 job_dim=job_dim,
                 company_dim=company_dim,
                 output_dim=output_dim,
-                sources=["kaggle"],
+                sources=sorted(set(node_id_map.get("job_sources") or ["kaggle"])),
                 trained=True,
             )
             meta.save(get_models_dir() / "model_meta.json")
@@ -123,6 +142,19 @@ def run(epochs: int = 100, use_group_split: bool = True) -> None:
             logger.error("ModelMeta 저장 실패: %s", e)
             raise  # 메타 저장 실패는 silent로 두지 않음 — 산출물 무결성 보장 못 함
 
+    # v0.2: skill 피처 차원이 클러스터 one-hot 으로 가변 → model_config 의 skill_feat_dim 을 실제 값으로 갱신
+    try:
+        import json as _json
+        from src.common.project_config import PROJECT_ROOT
+        cfg_path = PROJECT_ROOT / "config" / "model_config.json"
+        cfg = _json.load(open(cfg_path, encoding="utf-8")) if cfg_path.exists() else {}
+        cfg["skill_feat_dim"] = int(data["skill"].x.shape[1])
+        cfg["company_feat_dim"] = int(data["company"].x.shape[1])
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            _json.dump(cfg, f, indent=2, ensure_ascii=False)
+    except Exception as e:  # 설정 갱신 실패는 학습 결과에 영향 없음 — 경고만
+        logger.warning("model_config.json 차원 갱신 실패: %s", e)
+
     logger.info("=" * 50)
     logger.info("Phase 4 완료")
 
@@ -134,6 +166,16 @@ if __name__ == "__main__":
         "--legacy-split", action="store_true",
         help="random pair split 사용 (이전 default — template leakage 발생 가능, ablation 비교용)",
     )
+    parser.add_argument("--predictor", choices=["cosine", "mlp"], default="cosine",
+                        help="링크 예측기. cosine(기본, 서빙 cosine 검색과 일치) / mlp(v0.1 G1)")
+    parser.add_argument("--select-by", choices=["val_loss", "last"], default="val_loss",
+                        help="모델 선택. val_loss(조기종료) / last(마지막 epoch, 붕괴 진단용)")
+    parser.add_argument("--patience", type=int, default=10, help="조기종료 patience (0 = 끔)")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--lr", type=float, default=1e-3)
     args = parser.parse_args()
     # C6: default 는 group split ON. --legacy-split 으로 끔.
-    run(epochs=args.epochs, use_group_split=not args.legacy_split)
+    run(
+        epochs=args.epochs, use_group_split=not args.legacy_split, predictor=args.predictor,
+        select_by=args.select_by, patience=args.patience, seed=args.seed, lr=args.lr,
+    )

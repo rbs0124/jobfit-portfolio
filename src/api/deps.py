@@ -123,6 +123,12 @@ class ModelStore:
         if not weights_path.exists():
             logger.warning("GNN weights 없음 (%s) — GNN 서빙 비활성화", weights_path)
             return
+        # v0.2: weights.pt 만 있고 임베딩/노드맵이 없는 상태(새로 clone 한 직후 등)에서 부팅이 FileNotFoundError 로
+        #       죽던 문제 → 필수 산출물이 하나라도 없으면 GNN 비활성(콜드스타트 폴백)으로 계속 기동
+        missing = [k for k in ("embeddings", "skill_embeddings", "node_id_map", "model_config") if not paths[k].exists()]
+        if missing:
+            logger.warning("GNN 산출물 누락 %s — GNN 서빙 비활성화 (Phase 4 재실행 필요)", missing)
+            return
 
         with open(config_path, encoding="utf-8") as f:
             self.model_config = json.load(f)

@@ -1,12 +1,24 @@
 """
 Phase 4: GNN 학습
-- Link Prediction: REQUIRES 엣지를 positive, cross-category 샘플을 negative
-- E4: train/val 80/20 분리 → val loss 기준 best 모델 저장
-- D3: early stopping (patience=10), best_state None 방지
-- LinkPredictor는 학습 시에만 사용; 서빙은 save된 Job/Skill GNN 임베딩만 사용
-- 산출물: weights.pt, embeddings.npy (N_jobs × 128), node_id_map.pkl
+- Link Prediction: REQUIRES(+PREFERS) 엣지를 positive, cross-category(+same-category) 샘플을 negative
+- train/val 분리 (기본 group split) → 모델 선택
+- 산출물: weights.pt, embeddings*.npy, node_id_map.pkl, split_info.json, training_log.json
+
+v0.2 변경점
+  - 시드 고정 (random / numpy / torch). 단, CUDA 의 PyG scatter 연산은 비결정적이라 GPU 에선
+    비트 단위 재현 불가 → 최종 수치는 시드 여러 개 평균±표준편차로 보고할 것.
+  - 검증 negative 를 학습 전에 1회만 샘플링해 고정 (기존: 매 epoch 시드 없이 새로 뽑아 val loss 가
+    노이즈로 흔들리고 조기종료가 노이즈에 반응).
+  - predictor 선택: "cosine"(기본, 서빙 cosine 검색과 일치) | "mlp"(v0.1 G1)
+  - select_by: "val_loss"(기본, patience 조기종료) | "last"(조기종료 없이 마지막 epoch 저장 — 붕괴 진단용)
+  - 붕괴 지표(job 평균 방향 길이, skill 평균 쌍 코사인)를 주기적으로 기록 → training_log.json
+  - split_info.json 저장 (검증 그룹 공고 목록 → run_eval.py --query-scope val)
+  - 저장 경로: 상대경로 "models" → project_config.get_models_dir() (서빙이 읽는 경로와 일치)
 """
 
+from __future__ import annotations
+
+import json
 import logging
 import pickle
 import random
@@ -17,12 +29,21 @@ import torch
 import torch.nn.functional as F
 from torch_geometric.data import HeteroData
 
-from src.phase4.model import JobFitGNN, LinkPredictor
+from src.common.project_config import get_models_dir
+from src.phase4.model import JobFitGNN, make_predictor
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR = Path("models")
-MODELS_DIR.mkdir(exist_ok=True)
+MODELS_DIR: Path = get_models_dir()
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def _sample_negatives(
@@ -32,44 +53,55 @@ def _sample_negatives(
     n_skills: int,
     neg_ratio: int = 1,
     hard_ratio: float = 0.3,
+    rng: random.Random | None = None,
+    forbidden: set | None = None,
+    job_pool: set | None = None,
 ) -> tuple[list[int], list[int]]:
     """
-    Negative Sampling (E4 + D1 개선).
-    - Cross-category negative: 다른 직군 Job의 Skill → False Negative 방지
-    - Same-category hard negative (hard_ratio 비율): 같은 직군이지만 연결 안 된 쌍
-      → 직군 내 미묘한 차이를 학습해 discriminative representation 강화
+    Negative Sampling.
+    - Cross-category negative: 다른 직군 Job 의 Skill → False Negative 감소
+    - Same-category hard negative (hard_ratio 비율)
+    forbidden: positive 로 취급할 (job, skill) 쌍 전체 (val positive 를 train negative 로 쓰지 않게)
+    job_pool : negative 의 job 을 이 집합에서만 뽑음. train negative 는 train job 에서만,
+               val negative 는 val job 에서만 → val job 의 '나머지 스킬'을 학습이 밀어내 정답이
+               상대적으로 부각되는 라벨 누수 차단 (v0.2 리뷰 반영)
     """
+    rng = rng or random
     pos_set = set(zip(pos_job_idx, pos_skill_idx))
+    if forbidden:
+        pos_set |= forbidden
     n_jobs = len(job_categories)
 
-    # 직군별 job 인덱스 그룹
     cat_to_jobs: dict[str, list[int]] = {}
     for i, cat in enumerate(job_categories):
-        cat_to_jobs.setdefault(cat, []).append(i)
+        if job_pool is None or i in job_pool:
+            cat_to_jobs.setdefault(cat, []).append(i)
+    if not cat_to_jobs:
+        return [], []
+    pool_list = sorted(job_pool) if job_pool is not None else None
+    cats = list(cat_to_jobs.keys())
 
     neg_jobs, neg_skills = [], []
     attempts = 0
     target = len(pos_job_idx) * neg_ratio
-    hard_target = int(target * hard_ratio)   # same-category hard negative 수
+    hard_target = int(target * hard_ratio)
 
     while len(neg_jobs) < target and attempts < target * 15:
         attempts += 1
-        j_pos = random.choice(pos_job_idx)
+        j_pos = rng.choice(pos_job_idx)
         cat_pos = job_categories[j_pos]
         use_hard = len(neg_jobs) < hard_target and len(cat_to_jobs.get(cat_pos, [])) > 1
 
         if use_hard:
-            # D1: same-category hard negative
-            j_neg = random.choice(cat_to_jobs[cat_pos])
+            j_neg = rng.choice(cat_to_jobs[cat_pos])
         else:
-            # cross-category
-            other_cats = [c for c in cat_to_jobs if c != cat_pos]
+            other_cats = [c for c in cats if c != cat_pos]
             if not other_cats:
-                j_neg = random.randint(0, n_jobs - 1)
+                j_neg = rng.choice(pool_list) if pool_list else rng.randint(0, n_jobs - 1)
             else:
-                j_neg = random.choice(cat_to_jobs[random.choice(other_cats)])
+                j_neg = rng.choice(cat_to_jobs[rng.choice(other_cats)])
 
-        s_neg = random.randint(0, n_skills - 1)
+        s_neg = rng.randint(0, n_skills - 1)
         if (j_neg, s_neg) not in pos_set:
             neg_jobs.append(j_neg)
             neg_skills.append(s_neg)
@@ -84,18 +116,32 @@ def _split_edges(
     val_ratio: float = 0.2,
     seed: int = 42,
 ) -> tuple[tuple[list, list], tuple[list, list]]:
-    """E4: 엣지를 train/val로 분리."""
+    """legacy random pair split (v0.1 / G4 재현용 — template leakage 있음)."""
     rng = random.Random(seed)
     pairs = list(zip(pos_job_idx, pos_skill_idx))
     rng.shuffle(pairs)
     split = int(len(pairs) * (1 - val_ratio))
-    train_pairs = pairs[:split]
-    val_pairs   = pairs[split:]
-    train_j = [p[0] for p in train_pairs]
-    train_s = [p[1] for p in train_pairs]
-    val_j   = [p[0] for p in val_pairs]
-    val_s   = [p[1] for p in val_pairs]
-    return (train_j, train_s), (val_j, val_s)
+    train_pairs, val_pairs = pairs[:split], pairs[split:]
+    return ([p[0] for p in train_pairs], [p[1] for p in train_pairs]), \
+           ([p[0] for p in val_pairs], [p[1] for p in val_pairs])
+
+
+@torch.no_grad()
+def collapse_metrics(h: dict) -> dict:
+    """
+    붕괴 진단:
+      job_mean_dir_len : 정규화한 job 임베딩 평균 벡터의 길이 (1 이면 전부 같은 방향 = 완전 붕괴)
+      skill_mean_cos   : skill 임베딩 쌍별 평균 코사인 (대각선 제외) — O(n·d) 계산
+    """
+    out = {}
+    job = F.normalize(h["job"].float(), dim=-1)
+    out["job_mean_dir_len"] = float(job.mean(0).norm())
+    sk = F.normalize(h["skill"].float(), dim=-1)
+    n = sk.shape[0]
+    if n > 1:
+        s = sk.sum(0)
+        out["skill_mean_cos"] = float((s.dot(s) - n) / (n * (n - 1)))
+    return out
 
 
 def train(
@@ -106,77 +152,83 @@ def train(
     hidden_dim: int = 256,
     output_dim: int = 128,
     device_str: str = "cpu",
-    patience: int = 10,       # D3: early stopping patience
-    val_ratio: float = 0.2,   # E4: validation split
-    use_group_split: bool = True,    # C6/C15: default ON. (company × title) group split 으로 template leakage 차단. False = legacy random pair split
+    patience: int = 10,
+    val_ratio: float = 0.2,
+    use_group_split: bool = True,
+    predictor_kind: str = "cosine",
+    select_by: str = "val_loss",       # "val_loss" | "last"
+    seed: int = 42,
+    tau: float = 0.1,
+    log_every: int = 10,
 ) -> tuple[JobFitGNN, dict, dict]:
     # 반환: (model, best_state, mp_edge_dict_train_only)
-    # mp_edge_dict 는 save_artifacts(train_mp_edge_dict=...) 으로 평가용 임베딩 생성에 사용
+    if select_by not in ("val_loss", "last"):
+        raise ValueError(f"select_by={select_by}")
+    set_seed(seed)
 
     device = torch.device(device_str)
     data = data.to(device)
 
-    skill_dim   = data["skill"].x.shape[1]
-    job_dim     = data["job"].x.shape[1]
+    skill_dim = data["skill"].x.shape[1]
+    job_dim = data["job"].x.shape[1]
     company_dim = data["company"].x.shape[1]
 
-    model     = JobFitGNN(skill_dim, job_dim, company_dim, hidden_dim, output_dim).to(device)
-    predictor = LinkPredictor(output_dim).to(device)
-    optimizer = torch.optim.Adam(
-        list(model.parameters()) + list(predictor.parameters()), lr=lr
-    )
+    model = JobFitGNN(skill_dim, job_dim, company_dim, hidden_dim, output_dim).to(device)
+    predictor = make_predictor(predictor_kind, output_dim, tau=tau).to(device)
+    params = list(model.parameters()) + list(predictor.parameters())
+    optimizer = torch.optim.Adam(params, lr=lr)
 
-    # E4: train/val 분리
-    edge_idx     = data["job", "requires", "skill"].edge_index
-    all_job_idx  = edge_idx[0].tolist()
+    edge_idx = data["job", "requires", "skill"].edge_index
+    all_job_idx = edge_idx[0].tolist()
     all_skill_idx = edge_idx[1].tolist()
 
-    # C6 차단 옵션: group split 활성화 시 (company × title) 단위로 분할 → template leakage 제거.
-    # Default(False)는 기존 random pair split — 기존 학습/평가 호환 보장.
+    split_meta: dict = {"split": "group" if use_group_split else "random_pair"}
     if use_group_split:
         from src.phase4.splitter import stratified_group_split
-        job_groups     = node_id_map.get("job_groups")
+        job_groups = node_id_map.get("job_groups")
         job_categories = node_id_map.get("job_categories")
         if not job_groups or not job_categories:
-            raise RuntimeError(
-                "use_group_split=True 인데 node_id_map 에 job_groups/job_categories 없음. "
-                "data_builder.py 최신 버전으로 빌드된 산출물 필요."
-            )
+            raise RuntimeError("use_group_split=True 인데 node_id_map 에 job_groups/job_categories 없음.")
         sp = stratified_group_split(
             all_job_idx, all_skill_idx, job_groups, job_categories,
-            val_ratio=val_ratio, seed=42,
+            val_ratio=val_ratio, seed=seed,
         )
-        train_j = [all_job_idx[i]   for i in sp.train_idx]
+        train_j = [all_job_idx[i] for i in sp.train_idx]
         train_s = [all_skill_idx[i] for i in sp.train_idx]
-        val_j   = [all_job_idx[i]   for i in sp.val_idx]
-        val_s   = [all_skill_idx[i] for i in sp.val_idx]
-        logger.info(f"Group split 사용: train_groups={sp.n_groups_train}, val_groups={sp.n_groups_val}")
+        val_j = [all_job_idx[i] for i in sp.val_idx]
+        val_s = [all_skill_idx[i] for i in sp.val_idx]
+        split_meta.update({
+            "group_mode": node_id_map.get("group_mode"),
+            "n_groups_train": sp.n_groups_train, "n_groups_val": sp.n_groups_val,
+        })
+        logger.info(f"Group split: train_groups={sp.n_groups_train}, val_groups={sp.n_groups_val}")
+        val_share = len(val_j) / max(len(all_job_idx), 1)
+        split_meta["val_edge_share"] = round(val_share, 4)
+        if not 0.1 <= val_share <= 0.35:
+            logger.warning(f"검증 엣지 비율 {val_share:.1%} — 큰 그룹 하나가 한쪽으로 몰린 분할. group mode 확인 필요")
+        if sp.n_groups_val < 10:
+            logger.warning(
+                f"검증 그룹 {sp.n_groups_val}개 — 모델 선택/일반화 지표 신뢰 불가 수준 (데이터 다양성 부족)"
+            )
     else:
-        (train_j, train_s), (val_j, val_s) = _split_edges(all_job_idx, all_skill_idx, val_ratio)
+        (train_j, train_s), (val_j, val_s) = _split_edges(all_job_idx, all_skill_idx, val_ratio, seed=seed)
+
     job_categories = node_id_map["job_categories"]
     n_skills = data["skill"].x.shape[0]
 
-    # 가드: train 또는 val이 비면 학습 불가
     if not train_j:
-        raise RuntimeError(
-            f"학습 엣지 0개 — REQUIRES 엣지가 비어있습니다. Phase 2 적재 확인 필요. "
-            f"(전체 엣지={len(all_job_idx)}, val_ratio={val_ratio})"
-        )
+        raise RuntimeError(f"학습 엣지 0개 — Phase 2 적재 확인 필요. (전체 엣지={len(all_job_idx)})")
     if not val_j:
-        logger.warning(
-            f"val 엣지 0개 (전체={len(all_job_idx)}, val_ratio={val_ratio}) — "
-            "val 검증을 train loss로 대체. 데이터셋이 너무 작거나 val_ratio 조정 필요."
-        )
+        logger.warning("val 엣지 0개 — val 검증을 train loss 로 대체.")
 
     logger.info(
-        f"학습 시작: train={len(train_j)}, val={len(val_j)} 엣지, "
-        f"{epochs} epochs, patience={patience}, device={device_str}"
+        f"학습 시작: train={len(train_j)}, val={len(val_j)} 엣지, {epochs} epochs, "
+        f"predictor={predictor_kind}, select_by={select_by}, patience={patience}, seed={seed}, device={device_str}"
     )
 
-    # L1 (데이터 누수 차단): message passing 그래프는 train edge만 사용.
-    # data[("job","requires","skill")].edge_index 그대로 쓰면 val edge가 GNN 입력에
-    # 흘러들어가 val_loss가 leaky → early stopping이 의미 없는 신호로 작동한다.
+    # L1: message passing 은 train edge 만 사용
     train_req_idx = torch.tensor([train_j, train_s], dtype=torch.long, device=device)
+    train_jobs_set, val_jobs_set = set(train_j), set(val_j)
     train_rev_idx = torch.tensor([train_s, train_j], dtype=torch.long, device=device)
     mp_edge_dict = {}
     for et in data.edge_types:
@@ -185,118 +237,118 @@ def train(
         elif et == ("skill", "rev_requires", "job"):
             mp_edge_dict[et] = train_rev_idx
         else:
-            # [A1-5 한계 — 부분 차단]
-            # CO_OCCURS / PREREQUISITE / HIRES 는 link prediction target 이 아니라
-            # representation booster 역할 → 본 차단의 1차 목표(target edge 누수)는 아님.
-            # 그러나 val job 노드가 HIRES 를 통해 company 신호를, CO_OCCURS 를 통해 인접 skill 신호를
-            # 받을 수는 있다 → 완벽한 누수 차단을 원하면 val job/skill 인덱스가 등장하는 모든
-            # edge 를 제거해야 하나, 이는 그래프 구조 자체를 학습마다 재구성하는 큰 변경.
-            # 본 라운드는 REQUIRES (target edge) 차단만 적용. 완전 차단은 REFACTORING_PROPOSAL 의
-            # Group split + train-only HeteroData 재빌드 작업과 묶어 진행 예정.
+            # [한계] CO_OCCURS/PREREQUISITE/HIRES 는 전체 데이터 기준으로 만들어져 val 정보가 일부 섞임 (A3)
             mp_edge_dict[et] = data[et].edge_index
 
     x_dict = {k: data[k].x for k in ["skill", "job", "company"]}
+    t_train_j = torch.tensor(train_j, dtype=torch.long, device=device)
+    t_train_s = torch.tensor(train_s, dtype=torch.long, device=device)
+
+    # v0.2: 검증 negative 1회 고정 (train positive 와도 겹치지 않게)
+    all_pos = set(zip(all_job_idx, all_skill_idx))
+    if val_j:
+        vn_jobs, vn_skills = _sample_negatives(
+            val_j, val_s, job_categories, n_skills, rng=random.Random(seed + 1), forbidden=all_pos,
+            job_pool=val_jobs_set if use_group_split else None,
+        )
+        t_val_j = torch.tensor(val_j, dtype=torch.long, device=device)
+        t_val_s = torch.tensor(val_s, dtype=torch.long, device=device)
+        t_vn_j = torch.tensor(vn_jobs, dtype=torch.long, device=device)
+        t_vn_s = torch.tensor(vn_skills, dtype=torch.long, device=device)
+    train_rng = random.Random(seed + 2)
 
     best_val_loss = float("inf")
-    best_state = None          # D3: None 방지 — 아래서 반드시 초기화
+    best_state = None
+    best_epoch = 0
     no_improve = 0
+    history: list[dict] = []
+
+    def _snapshot():
+        return {
+            "model": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+            "predictor": {k: v.detach().cpu().clone() for k, v in predictor.state_dict().items()},
+        }
 
     for epoch in range(1, epochs + 1):
-        # ── Train ──────────────────────────────────────────────────────
-        model.train()
-        predictor.train()
+        model.train(); predictor.train()
         optimizer.zero_grad()
 
-        h = model(x_dict, mp_edge_dict)  # L1: train-only graph
-        job_emb   = h["job"]
-        skill_emb = h["skill"]
-
-        pos_job_e   = job_emb[torch.tensor(train_j, device=device)]
-        pos_skill_e = skill_emb[torch.tensor(train_s, device=device)]
-        pos_scores  = predictor(pos_job_e, pos_skill_e)
-
-        neg_jobs, neg_skills = _sample_negatives(train_j, train_s, job_categories, n_skills)
-        neg_job_e   = job_emb[torch.tensor(neg_jobs, device=device)]
-        neg_skill_e = skill_emb[torch.tensor(neg_skills, device=device)]
-        neg_scores  = predictor(neg_job_e, neg_skill_e)
-
+        h = model(x_dict, mp_edge_dict)
+        pos_scores = predictor(h["job"][t_train_j], h["skill"][t_train_s])
+        neg_jobs, neg_skills = _sample_negatives(
+            train_j, train_s, job_categories, n_skills, rng=train_rng, forbidden=all_pos,
+            job_pool=train_jobs_set if use_group_split else None,
+        )
+        neg_scores = predictor(
+            h["job"][torch.tensor(neg_jobs, dtype=torch.long, device=device)],
+            h["skill"][torch.tensor(neg_skills, dtype=torch.long, device=device)],
+        )
         scores = torch.cat([pos_scores, neg_scores])
-        labels = torch.cat([
-            torch.ones(len(pos_scores),  device=device),
-            torch.zeros(len(neg_scores), device=device),
-        ])
+        labels = torch.cat([torch.ones_like(pos_scores), torch.zeros_like(neg_scores)])
         train_loss = F.binary_cross_entropy_with_logits(scores, labels)
         train_loss.backward()
         optimizer.step()
 
-        # ── Val ────────────────────────────────────────────────────────
-        # val 엣지 0개일 때 train loss를 val proxy로 사용 (가드는 위에서 경고 처리)
-        if not val_j:
-            val_loss = float(train_loss.item())
-        else:
-            model.eval()
-            predictor.eval()
-            with torch.no_grad():
-                # L1: val forward도 train-only mp_edge_dict 사용 — val edge를 모델이 못 보게
-                h_val = model(x_dict, mp_edge_dict)
-                v_job_e   = h_val["job"][torch.tensor(val_j, device=device)]
-                v_skill_e = h_val["skill"][torch.tensor(val_s, device=device)]
-                v_pos     = predictor(v_job_e, v_skill_e)
+        model.eval(); predictor.eval()
+        with torch.no_grad():
+            h_val = model(x_dict, mp_edge_dict)
+            if val_j and len(vn_jobs) > 0:
+                v_pos = predictor(h_val["job"][t_val_j], h_val["skill"][t_val_s])
+                v_neg = predictor(h_val["job"][t_vn_j], h_val["skill"][t_vn_s])
+                v_scores = torch.cat([v_pos, v_neg])
+                v_labels = torch.cat([torch.ones_like(v_pos), torch.zeros_like(v_neg)])
+                val_loss = float(F.binary_cross_entropy_with_logits(v_scores, v_labels).item())
+            else:
+                val_loss = float(train_loss.item())
 
-                vn_jobs, vn_skills = _sample_negatives(val_j, val_s, job_categories, n_skills)
-                if not vn_jobs:
-                    # negative sampling 실패 시 train loss를 fallback으로 사용
-                    val_loss = float(train_loss.item())
-                else:
-                    v_neg_e_j = h_val["job"][torch.tensor(vn_jobs, device=device)]
-                    v_neg_e_s = h_val["skill"][torch.tensor(vn_skills, device=device)]
-                    v_neg     = predictor(v_neg_e_j, v_neg_e_s)
-
-                    v_scores = torch.cat([v_pos, v_neg])
-                    v_labels = torch.cat([
-                        torch.ones(len(v_pos),  device=device),
-                        torch.zeros(len(v_neg), device=device),
-                    ])
-                    val_loss = F.binary_cross_entropy_with_logits(v_scores, v_labels).item()
-
-        # E4: val loss 기준 best 저장
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
-            best_state = {
-                "model":     {k: v.cpu().clone() for k, v in model.state_dict().items()},
-                "predictor": {k: v.cpu().clone() for k, v in predictor.state_dict().items()},
-            }
-            no_improve = 0
-        else:
-            no_improve += 1
-
-        if epoch % 20 == 0 or epoch == 1:
+        rec = {"epoch": epoch, "train_loss": round(float(train_loss.item()), 5), "val_loss": round(val_loss, 5)}
+        if epoch == 1 or epoch % log_every == 0 or epoch == epochs:
+            rec.update({k: round(v, 5) for k, v in collapse_metrics(h_val).items()})
             logger.info(
-                f"  Epoch {epoch:3d}/{epochs} | "
-                f"train={train_loss.item():.4f} | val={val_loss:.4f} | "
-                f"best_val={best_val_loss:.4f} | no_improve={no_improve}"
+                f"  Epoch {epoch:4d}/{epochs} | train={rec['train_loss']:.4f} | val={val_loss:.4f} | "
+                f"job_dir_len={rec.get('job_mean_dir_len', float('nan')):.4f} | "
+                f"skill_cos={rec.get('skill_mean_cos', float('nan')):.4f}"
             )
+        history.append(rec)
 
-        # D3: early stopping
-        if no_improve >= patience:
-            logger.info(f"Early stopping at epoch {epoch} (patience={patience})")
-            break
+        if select_by == "val_loss":
+            if val_loss < best_val_loss:
+                best_val_loss, best_epoch = val_loss, epoch
+                best_state = _snapshot()
+                no_improve = 0
+            else:
+                no_improve += 1
+            if patience and no_improve >= patience:
+                logger.info(f"Early stopping at epoch {epoch} (patience={patience}, best_epoch={best_epoch})")
+                break
 
-    # D3: best_state None 방지 — 극단적으로 epoch=0이거나 모든 val이 inf인 경우
-    if best_state is None:
-        logger.warning("best_state가 None — 마지막 state로 fallback")
-        best_state = {
-            "model":     {k: v.cpu().clone() for k, v in model.state_dict().items()},
-            "predictor": {k: v.cpu().clone() for k, v in predictor.state_dict().items()},
-        }
+    if select_by == "last" or best_state is None:
+        best_state = _snapshot()
+        best_epoch = history[-1]["epoch"] if history else 0
+        best_val_loss = history[-1]["val_loss"] if history else float("nan")
 
-    logger.info(f"학습 완료: best_val_loss={best_val_loss:.4f}")
+    logger.info(f"학습 완료: 선택 epoch={best_epoch} (select_by={select_by}), val_loss={best_val_loss:.4f}")
+    if best_epoch <= 10 and select_by == "val_loss":
+        logger.warning(
+            f"선택된 모델이 epoch {best_epoch} — 사실상 미학습 상태일 가능성. "
+            "그룹 분할에서 val loss 가 초반부터 오르면 --select-by last 로 붕괴 여부를 따로 확인할 것."
+        )
 
-    # best weights 복원
     model.load_state_dict(best_state["model"])
+    predictor.load_state_dict(best_state["predictor"])
     model.eval()
 
-    # C4 수정: train_mp 정보(edge_dict)를 후속 save_artifacts 가 사용할 수 있게 반환
+    idx_to_job = {v: k for k, v in node_id_map["job"].items()}
+    best_state["train_info"] = {
+        **split_meta,
+        "seed": seed, "predictor": predictor_kind, "tau": tau, "select_by": select_by,
+        "epochs_requested": epochs, "epochs_run": len(history), "best_epoch": best_epoch,
+        "best_val_loss": best_val_loss, "lr": lr, "patience": patience,
+        "n_train_edges": len(train_j), "n_val_edges": len(val_j),
+        # 검증 그룹 공고 목록은 group split 일 때만 의미 있음 (random pair split 은 거의 모든 공고가 val 에 걸림)
+        "val_job_ids": sorted({idx_to_job[j] for j in val_jobs_set if j in idx_to_job}) if use_group_split else [],
+        "history": history,
+    }
     return model, best_state, mp_edge_dict
 
 
@@ -310,49 +362,48 @@ def save_artifacts(
     """
     산출물 저장:
       - embeddings.npy / skill_embeddings_trained.npy : 서빙용 (전체 그래프 forward)
-      - embeddings_train_only.npy / skill_embeddings_train_only.npy : 평가용 (C4 차단)
-
-    C4 수정: train_mp_edge_dict 가 주어지면 train-only 그래프로 별도 forward 하여
-    "평가용 임베딩" 을 분리 저장. evaluator 가 이 파일을 사용하면 학습 시 본 val edge 가
-    재유입되는 leakage 가 차단된다.
+      - embeddings_train_only.npy / skill_embeddings_train_only.npy : 평가용 (val 엣지 제외 그래프)
+      - split_info.json / training_log.json (v0.2)
     """
-    # weights.pt
+    train_info = best_state.pop("train_info", None)
     torch.save(best_state, MODELS_DIR / "weights.pt")
 
-    # ── 서빙용 임베딩 (전체 그래프 — 모든 정보 활용) ────────────────────────
     model.eval()
     x_dict = {k: data[k].x for k in ["skill", "job", "company"]}
     with torch.no_grad():
-        h_serve = model(
-            x_dict,
-            {et: data[et].edge_index for et in data.edge_types},
-        )
-    job_embeddings           = h_serve["job"].cpu().numpy()
+        h_serve = model(x_dict, {et: data[et].edge_index for et in data.edge_types})
+    job_embeddings = h_serve["job"].cpu().numpy()
     skill_embeddings_trained = h_serve["skill"].cpu().numpy()
-    np.save(MODELS_DIR / "embeddings.npy",               job_embeddings)
+    np.save(MODELS_DIR / "embeddings.npy", job_embeddings)
     np.save(MODELS_DIR / "skill_embeddings_trained.npy", skill_embeddings_trained)
 
-    # ── C4: 평가용 임베딩 (train-only — val leakage 차단) ─────────────────
     if train_mp_edge_dict is not None:
         with torch.no_grad():
             h_eval = model(x_dict, train_mp_edge_dict)
-        np.save(MODELS_DIR / "embeddings_train_only.npy",       h_eval["job"].cpu().numpy())
+        np.save(MODELS_DIR / "embeddings_train_only.npy", h_eval["job"].cpu().numpy())
         np.save(MODELS_DIR / "skill_embeddings_train_only.npy", h_eval["skill"].cpu().numpy())
-        logger.info(
-            "C4: train-only 평가용 임베딩 별도 저장 — embeddings_train_only.npy / skill_embeddings_train_only.npy"
-        )
+        logger.info("평가용 train-only 임베딩 저장 — embeddings_train_only.npy / skill_embeddings_train_only.npy")
+        final_collapse = collapse_metrics(h_eval)
     else:
-        logger.warning(
-            "C4: train_mp_edge_dict 없음 → 평가용 임베딩 미생성. "
-            "evaluator가 서빙용 embeddings.npy 사용 시 학습-평가 누수 발생 위험."
-        )
+        logger.warning("train_mp_edge_dict 없음 → 평가용 임베딩 미생성 (평가 시 누수 위험)")
+        final_collapse = collapse_metrics(h_serve)
 
-    # node_id_map.pkl
     with open(MODELS_DIR / "node_id_map.pkl", "wb") as f:
         pickle.dump(node_id_map, f)
 
+    if train_info is not None:
+        history = train_info.pop("history", [])
+        split_info = {**train_info, "final_collapse_metrics": final_collapse}
+        with open(MODELS_DIR / "split_info.json", "w", encoding="utf-8") as f:
+            json.dump(split_info, f, ensure_ascii=False, indent=2)
+        with open(MODELS_DIR / "training_log.json", "w", encoding="utf-8") as f:
+            json.dump(history, f, ensure_ascii=False, indent=1)
+        logger.info(
+            f"split_info.json / training_log.json 저장 — 최종 붕괴 지표: {final_collapse} "
+            "(job_mean_dir_len 1.0 에 가까우면 붕괴)"
+        )
+
     logger.info(
-        f"산출물 저장 완료: "
-        f"embeddings.npy={job_embeddings.shape}, "
+        f"산출물 저장 완료 ({MODELS_DIR}): embeddings.npy={job_embeddings.shape}, "
         f"skill_embeddings_trained.npy={skill_embeddings_trained.shape}"
     )

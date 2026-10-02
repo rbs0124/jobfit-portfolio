@@ -9,6 +9,7 @@ Phase 2': PREREQUISITE 엣지 구축
 
 import json
 import logging
+import os
 import time
 from itertools import combinations
 from typing import Optional
@@ -50,7 +51,7 @@ def _call_gemini(skills: list[str], api_key: str, max_retries: int = 3) -> list[
         for attempt in range(max_retries):
             try:
                 response = client.models.generate_content(
-                    model="gemini-2.0-flash", contents=prompt
+                    model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), contents=prompt
                 )
                 text = response.text.strip()
 

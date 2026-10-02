@@ -5,6 +5,7 @@
 """
 
 import logging
+import os
 import uuid
 from typing import Annotated
 
@@ -48,12 +49,12 @@ def _build_roadmap(
         with driver.session() as session:
             # 1. Gap 스킬 조회
             result = None
-            if gap_skill_names:
+            if gap_skill_names is not None:  # v0.2: 빈 리스트(=부족 스킬 없음)를 '미지정'으로 오인하던 문제
                 gap_skills = list(gap_skill_names)[:20]
             elif target_job_id:
                 result = session.run(
                     """
-                    MATCH (j:Job {job_id: $jid})-[:REQUIRES]->(s:Skill)
+                    MATCH (j:Job {job_id: $jid})-[:REQUIRES|PREFERS]->(s:Skill)
                     WHERE NOT s.name IN $user_skills
                     RETURN s.name AS skill, s.importance_score AS importance
                     ORDER BY importance DESC
@@ -183,7 +184,7 @@ def _generate_explanation(
     def _call():
         from google import genai as g
         client = g.Client(api_key=api_key)
-        return client.models.generate_content(model="gemini-2.0-flash", contents=prompt).text.strip()
+        return client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), contents=prompt).text.strip()
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:

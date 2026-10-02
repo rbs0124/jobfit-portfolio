@@ -52,6 +52,10 @@ def run():
     node_id_map = {
         "job":   {jid: i for i, jid in enumerate(job_ids)},
         "skill": {s: i  for i, s   in enumerate(skills)},
+        # v0.2: 실제 Phase4 산출물과 같은 키 (health 의 스킬 수 등)
+        "canonical_skills": skills,
+        "job_categories": df["category"].astype(str).tolist() if "category" in df.columns else [],
+        "job_sources": df["source"].astype(str).tolist() if "source" in df.columns else ["kaggle"] * n_jobs,
     }
 
     # ── Step 2: 모델 초기화 (학습 없음, random weights) ────────────────────
@@ -60,7 +64,8 @@ def run():
     logger.info("Step 2: 모델 초기화 (random weights, 학습 스킵)")
     # model_config.json에서 차원 읽기 — Phase 3 미실행이어도 default 16
     try:
-        with open("config/model_config.json", encoding="utf-8") as f:
+        from src.common.project_config import PROJECT_ROOT
+        with open(PROJECT_ROOT / "config" / "model_config.json", encoding="utf-8") as f:
             _cfg = json.load(f)
         SKILL_DIM   = int(_cfg.get("skill_feat_dim", 386))
         N_CLUSTERS  = int(_cfg.get("n_clusters", 16))
@@ -92,6 +97,12 @@ def run():
     # ── Step 4: 저장 ────────────────────────────────────────────────────────
     logger.info("=" * 50)
     logger.info("Step 4: 아티팩트 저장")
+    # v0.2: 이전 실제 학습의 평가용 임베딩/분할 정보가 남아 있으면 mock 과 섞여 평가가 오염됨 → 삭제
+    for stale in ("embeddings_train_only.npy", "skill_embeddings_train_only.npy", "split_info.json", "training_log.json"):
+        p = MODELS_DIR / stale
+        if p.exists():
+            p.unlink()
+            logger.info(f"  이전 산출물 삭제: {stale}")
     torch.save(best_state, MODELS_DIR / "weights.pt")
     np.save(MODELS_DIR / "embeddings.npy", job_embeddings)
     np.save(MODELS_DIR / "skill_embeddings_trained.npy", skill_embeddings_trained)
@@ -107,7 +118,7 @@ def run():
         job_dim=JOB_DIM,
         company_dim=COMPANY_DIM,
         output_dim=128,
-        sources=["kaggle"],
+        sources=sorted(set(node_id_map["job_sources"])),
         trained=False,  # Mock = 학습 안 함 → API /health에 명시됨
     )
     meta.save(default_meta_path(MODELS_DIR))

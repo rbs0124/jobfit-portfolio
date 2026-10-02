@@ -103,8 +103,31 @@ class JobFitGNN(nn.Module):
         return skill_embeddings.mean(dim=0)
 
 
+class CosinePredictor(nn.Module):
+    """
+    v0.2: cos(job, skill) / tau → logit.
+    서빙/평가가 cosine 검색이므로 학습 목표를 cosine 정렬로 맞춤 (MLP 예측기는 cosine 정렬을 학습시키지 않음).
+    학습 파라미터 없음 → state_dict 비어 있음 (weights.pt 호환 영향 없음).
+    """
+    def __init__(self, dim: int = 128, tau: float = 0.1):
+        super().__init__()
+        self.tau = tau
+
+    def forward(self, job_emb: torch.Tensor, skill_emb: torch.Tensor) -> torch.Tensor:
+        return F.cosine_similarity(job_emb, skill_emb, dim=-1) / self.tau
+
+
+def make_predictor(kind: str, dim: int, tau: float = 0.1) -> nn.Module:
+    kind = (kind or "cosine").lower()
+    if kind == "mlp":
+        return LinkPredictor(dim)
+    if kind == "cosine":
+        return CosinePredictor(dim, tau=tau)
+    raise ValueError(f"predictor={kind} — mlp|cosine")
+
+
 class LinkPredictor(nn.Module):
-    """Job 임베딩 × Skill 임베딩 → 연결 확률 (학습 시에만 사용)"""
+    """Job 임베딩 × Skill 임베딩 → 연결 확률 (학습 시에만 사용). v0.1 기본(G1). cosine 정렬은 학습 안 됨."""
     def __init__(self, dim: int):
         super().__init__()
         self.lin = nn.Sequential(

@@ -3,7 +3,11 @@ Phase 2: 그래프 구축 실행 스크립트
 
 실행:
   python run_phase2.py
-  python run_phase2.py --reset   (기존 그래프 초기화 후 재적재)
+  python run_phase2.py --reset   (기존 그래프 초기화 후 재적재 — v0.2 권장 기본 사용법)
+
+v0.2: --reset 없이 실행하면 이전 실행의 공고 노드가 남고, CO_OCCURS 는 그래프 전체 기준으로
+      재계산(rebuild)한다. 기존에는 incremental 모드로 count 가 실행할 때마다 누적(2배)되어
+      Phase3 importance_score 가 부풀었음.
 
 산출물: Neo4j DB에 노드/엣지 적재
 """
@@ -35,7 +39,9 @@ from src.phase2.graph_loader import (
     load_job_nodes,
     load_hires_edges,
     load_requires_edges,
+    load_prefers_edges,
     load_cooccurs_edges,
+    rebuild_cooccurs_from_requires,
     _compute_category_freq_python,
 )
 
@@ -130,6 +136,11 @@ def run(reset: bool = False) -> None:
 
     if reset:
         reset_graph(driver)
+    else:
+        logger.warning(
+            "--reset 없이 실행: 이전 실행의 공고/엣지가 남아 있을 수 있음. "
+            "데이터셋이 바뀌었다면 반드시 --reset 으로 다시 실행하세요."
+        )
 
     # ── Step 0: 스키마/인덱스 ──────────────────────────────────────────────
     logger.info("=" * 50)
@@ -148,14 +159,18 @@ def run(reset: bool = False) -> None:
     logger.info("Step 2: 포워드 엣지 (HIRES, REQUIRES + rev_REQUIRES)")
     load_hires_edges(driver, df)
     load_requires_edges(driver, df)
+    load_prefers_edges(driver, df)
 
     # ── Step 3: CO_OCCURS ──────────────────────────────────────────────────
     logger.info("=" * 50)
     logger.info("Step 3: CO_OCCURS 엣지 (ON CREATE/ON MATCH 패턴)")
     # E12: reset 시 'full' 모드 — count가 누적되지 않고 이번 df가 진실
     #       incremental 추가 시엔 mode='incremental' 으로 호출
-    co_mode = "full" if reset else "incremental"
-    load_cooccurs_edges(driver, df, mode=co_mode)
+    if reset:
+        load_cooccurs_edges(driver, df, mode="full")
+    else:
+        # v0.2: incremental 누적 금지 — 그래프 전체(REQUIRES|PREFERS) 기준으로 지우고 다시 셈
+        rebuild_cooccurs_from_requires(driver)
 
     # ── Step 4: category_freq 집계 ─────────────────────────────────────────
     logger.info("=" * 50)
@@ -180,6 +195,8 @@ def run(reset: bool = False) -> None:
             "Company":    session.run("MATCH (n:Company) RETURN count(n) AS c").single()["c"],
             "Job":        session.run("MATCH (n:Job)     RETURN count(n) AS c").single()["c"],
             "REQUIRES":   session.run("MATCH ()-[r:REQUIRES]->()    RETURN count(r) AS c").single()["c"],
+            "PREFERS":    session.run("MATCH ()-[r:PREFERS]->()     RETURN count(r) AS c").single()["c"],
+            "Job.company NULL": session.run("MATCH (j:Job) WHERE j.company IS NULL OR j.company = '' RETURN count(j) AS c").single()["c"],
             "HIRES":      session.run("MATCH ()-[r:HIRES]->()       RETURN count(r) AS c").single()["c"],
             "CO_OCCURS":  session.run("MATCH ()-[r:CO_OCCURS]->()   RETURN count(r) AS c").single()["c"],
             "rev_REQUIRES": session.run("MATCH ()-[r:rev_REQUIRES]->() RETURN count(r) AS c").single()["c"],

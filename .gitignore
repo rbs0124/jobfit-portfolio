@@ -91,3 +91,12 @@ tmp/
 
 # ─ Claude Code 로컬 설정 ───────────────────────────────────────────────────
 .claude/settings.local.json
+
+# ─ v0.2: 학습·전처리 산출물 커밋 방지 (GitHub 100MB 제한) ─────────────────────
+# 주의: setup-sync-temp 에서 이미 추적 중인 파일에는 ignore 가 적용되지 않음 →
+#       재학습/병합 후에는 git add -A 대신 '코드 파일만 지정해서' add 할 것
+models/*_train_only.npy
+models/split_info.json
+models/training_log.json
+data/processed/*.pkl.bak
+results/
