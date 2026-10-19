@@ -19,6 +19,19 @@ git checkout phase/v0.1-prealpha-defects   # 코드 + 상세 README
 
 진행 상황·결함·계획 등 상세 내용은 해당 브랜치의 README 참조.
 
+## 병합 데이터 받기
+
+`data/processed_merged_v3/`(채용공고 약 6만 건, `jobs_phase1.pkl` 130MB)는 GitHub 100MB 제한 때문에 git에 포함하지 않고 Release [`data-v3`](https://github.com/rbs0124/jobfit/releases/tag/data-v3)로 배포한다. 저장소 접근 권한(Collaborator)이 필요하다.
+
+```bash
+git clone -b test_ver1 https://github.com/rbs0124/jobfit.git
+cd jobfit
+gh auth login                                        # 최초 1회
+gh release download data-v3 -D data/processed_merged_v3
+```
+
+`gh`가 없으면 위 Release 페이지에서 파일 6개를 받아 `data/processed_merged_v3/`에 넣으면 된다.
+
 ## 라이선스
 
 MIT — [LICENSE](LICENSE)
