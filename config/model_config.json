@@ -1,11 +1,12 @@
 {
-  "n_clusters": 16,
+  "n_clusters": 10,
   "louvain_seed": 42,
   "gds_graph_name": "co-occurs-graph",
   "skill_embedding_dim": 384,
-  "skill_feat_dim": 386,
+  "skill_feat_dim": 395,
   "gnn_hidden_dim": 256,
   "gnn_output_dim": 128,
   "cold_start_min_skills": 5,
-  "requires_weight": 1.0
+  "requires_weight": 1.0,
+  "company_feat_dim": 35
 }

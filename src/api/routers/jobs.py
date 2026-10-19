@@ -25,15 +25,10 @@ from src.common.categories import (
     validate_job_category,
 )
 from src.common.project_config import get_cold_start_min_skills
+from src.common.skill_vectors import skill_mean, unit_rows
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
-
-
-def _cosine_sim_matrix(query: np.ndarray, matrix: np.ndarray) -> np.ndarray:
-    q = query / (np.linalg.norm(query) + 1e-9)
-    m = matrix / (np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9)
-    return (m @ q)
 
 
 def _idf(total_jobs: int, doc_freq: int) -> float:
@@ -53,24 +48,49 @@ def _jaccard(set_a: set, set_b: set) -> float:
     return len(set_a & set_b) / len(set_a | set_b)
 
 
-def _gnn_serve(user_skills: list[str], store: ModelStore, top_k: int = 50) -> list[int]:
-    """
-    GNN-cached cosine retrieval.
+def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray]:
+    """그래프 전체 공고의 '스킬 임베딩 mean-pool' 행렬 (첫 요청 때 1회 계산 후 store 에 캐시).
+    서빙용 skill_embeddings 사용 (평가는 train-only — C4). 공고 스킬은 REQUIRES|PREFERS (응답 job_skills 와 동일).
+    [한계] 서버 기동 후 그래프에 추가된 공고는 재시작 전까지 후보에 없음 (기존 job_embeddings 캐시와 같은 성질)."""
+    if store.job_skill_index is None:
+        unit = unit_rows(store.skill_embeddings)
+        s2i = store.node_id_map.get("skill", {})
+        rows = neo4j.run(
+            "MATCH (j:Job)-[:REQUIRES|PREFERS]->(s:Skill) "
+            "RETURN j.job_id AS job_id, collect(DISTINCT s.name) AS skills ORDER BY job_id"
+        )
+        ids, vecs = [], []
+        for r in rows:
+            v = skill_mean(unit, s2i, r["skills"])
+            if v is not None:
+                ids.append(r["job_id"])
+                vecs.append(v)
+        store.job_skill_index = (ids, np.stack(vecs) if vecs else np.empty((0, unit.shape[1])))
+        logger.info(f"공고 스킬 mean-pool 인덱스 생성: {len(ids)}건")
+    return store.job_skill_index
 
-    A1+A2+D1 정리:
-      - 학습 시점: Phase 4에서 GraphSAGE forward로 skill·job 임베딩 사전 계산 (offline GNN)
-      - 서빙 시점: 위 캐시 + 사용자 보유 스킬 임베딩 mean-pool + cosine (online vector search)
-      - encode_user_via_gnn() 호출로 model.encode_user() 가 진짜 실행됨
-        (encode_user 구현이 mean인 한 결과는 inline mean과 같지만, 의도 표현이 명확)
 
-    "런타임 GraphSAGE message passing" 은 아니다. 정직한 라벨: offline GNN + online vector.
+def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_k: int = 50) -> list[str]:
     """
-    user_emb = store.encode_user_via_gnn(user_skills)
-    if user_emb is None:
+    Stage 1 후보 생성 — 2026-10-07 C1 변경.
+
+    사용자 = 보유 스킬 임베딩 mean-pool, 공고 = 그 공고 스킬 임베딩 mean-pool → cosine Top-K (job_id 순).
+    스킬 임베딩은 Phase 4 GraphSAGE 학습 결과(offline GNN). 기존 '공고 = GNN job 임베딩' 방식은 질의와 공고가
+    다른 공간에 있어(자기 검색 순위 중앙값 수백 위) 후보 품질이 낮았음 → 평가 V4 .062 → V4_skillmean_rr .162
+    (P@10, dedup·Jac≥0.3, seed 3개 평균. results/COMPARISON_kaggle_vs_merged_20261006.md 9절).
+    real_pool(실공고) 매칭과 같은 방식. "런타임 GraphSAGE message passing" 아님 — offline GNN 스킬 임베딩 + online vector.
+    """
+    s2i = store.node_id_map.get("skill", {})
+    u = skill_mean(unit_rows(store.skill_embeddings), s2i, user_skills)
+    if u is None:
         return []
-    sims = _cosine_sim_matrix(user_emb, store.job_embeddings)
-    top_indices = np.argsort(-sims)[:top_k].tolist()
-    return top_indices
+    ids, mat = _job_skill_index(store, neo4j)
+    if not ids:
+        return []
+    sims = mat @ u
+    # 동점은 job_id 오름차순 (평가 _rank 와 같은 규칙)
+    order = sorted(range(len(ids)), key=lambda i: (-sims[i], ids[i]))[:top_k]
+    return [ids[i] for i in order]
 
 
 def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list[dict]:
@@ -139,10 +159,11 @@ def match_jobs(
     기능 1: 스킬 기반 공고 매칭
 
     [아키텍처 — 의도된 설계]
-    Stage 1 (recall, GNN cached embedding):
-        Phase 4 에서 GraphSAGE 로 사전 학습된 job/skill 임베딩을 사용.
-        user_emb = encode_user_via_gnn(canonical) — 보유 스킬 임베딩의 mean-pool.
-        runtime GraphSAGE forward 는 호출하지 않음 (industry standard: Pinterest/LinkedIn 등 offline GNN + online vector search).
+    Stage 1 (recall, GNN cached skill embedding — 2026-10-07 C1 변경):
+        Phase 4 에서 GraphSAGE 로 사전 학습된 skill 임베딩을 사용.
+        사용자 = 보유 스킬 임베딩 mean-pool, 공고 = 그 공고 스킬 임베딩 mean-pool → cosine Top-50 (_skillmean_candidates).
+        (변경 전: 공고 = GNN job 임베딩. 질의와 공간이 어긋나 후보 품질이 낮았음 — 평가 V4 vs V4_skillmean_rr)
+        runtime GraphSAGE forward 는 호출하지 않음 (offline GNN + online vector search).
     Stage 2 (precision, Jaccard rerank):
         Top-50 후보를 보유 스킬과 직접 overlap(Jaccard)으로 재정렬.
         2-stage candidate generation & ranking 표준 패턴.
@@ -153,7 +174,7 @@ def match_jobs(
       두 objective 가 정확히 정렬되는지는 학습 후 ablation 필요 (B2-4, B2-5).
 
     [동작 분기]
-    - 스킬 ≥ cold_start_min_skills: GNN cosine Top-50 → Jaccard 재랭킹 Top-K
+    - 스킬 ≥ cold_start_min_skills: 스킬 mean-pool cosine Top-50 → Jaccard 재랭킹 Top-K
     - 그 외: Cold Start 폴백 (REQUIRES overlap count Cypher — GDS 미사용)
     """
     normalizer = get_normalizer()
@@ -169,17 +190,13 @@ def match_jobs(
         jobs.sort(key=lambda x: x["jaccard"], reverse=True)
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical}
 
-    # GNN Explore
-    top50_indices = _gnn_serve(canonical, store, top_k=50)
-    if not top50_indices:
+    # Explore — 2026-10-07: 후보를 공고 스킬 mean-pool 로 생성 (C1 변경, _skillmean_candidates 참고)
+    top50_job_ids = _skillmean_candidates(canonical, store, neo4j, top_k=50)
+    if not top50_job_ids:
         jobs = _cold_start_fallback(canonical, neo4j, req.top_k)
         _enrich_job_match_fields(jobs, user_set)
         jobs.sort(key=lambda x: x["jaccard"], reverse=True)
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical}
-
-    # Top-50 Job 정보 조회
-    idx_to_job_id = {v: k for k, v in store.node_id_map.get("job", {}).items()}
-    top50_job_ids = [idx_to_job_id[i] for i in top50_indices if i in idx_to_job_id]
 
     result = neo4j.run(
         """
@@ -197,7 +214,8 @@ def match_jobs(
     # Jaccard 재랭킹 (Exploit)
     _enrich_job_match_fields(jobs_data, user_set)
 
-    # v0.2: 동점은 GNN 순위 → job_id 로 결정 (평가의 retrieve_v4_gnn 과 같은 규칙. 기존엔 Cypher 반환 순서에 좌우)
+    # v0.2: 동점은 후보 순위 → job_id 로 결정 (평가 _rank 와 같은 규칙. 기존엔 Cypher 반환 순서에 좌우)
+    # [평가와의 차이] 평가 retrieve_v4_skillmean_rr 은 동점을 job_id 로만 정렬 — Jaccard 동점일 때 순서가 다를 수 있음 (기존 V4 와 같은 차이)
     gnn_rank = {jid: r for r, jid in enumerate(top50_job_ids)}
     jobs_data.sort(key=lambda x: (-x["jaccard"], gnn_rank.get(x["job_id"], 10**9), x["job_id"]))
 
@@ -217,6 +235,7 @@ def match_jobs(
     return {
         "jobs": jobs_data[:req.top_k],
         "mode": "gnn",
+        "retrieval": "skill_mean",   # 2026-10-07: 후보 = GNN 스킬 임베딩 mean-pool (공고 GNN 임베딩 아님)
         "matched_skills": canonical,
         "category_note": category_note,
         "trained": trained_flag,

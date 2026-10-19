@@ -10,7 +10,6 @@ Phase 2': PREREQUISITE 엣지 구축
 import json
 import logging
 import os
-import time
 from itertools import combinations
 from typing import Optional
 
@@ -40,44 +39,23 @@ GEMINI_PROMPT = """다음은 IT 기술 스킬 목록입니다. 각 쌍에 대해
 """
 
 
-def _call_gemini(skills: list[str], api_key: str, max_retries: int = 3) -> list[dict]:
-    """Gemini API 호출 → PREREQUISITE 관계 추출"""
-    try:
-        from google import genai
-        client = genai.Client(api_key=api_key)
+def _call_gemini(skills: list[str], api_key: str) -> Optional[list[dict]]:
+    """Gemini API 호출 → PREREQUISITE 관계 추출. 실패 시 None (빈 결과 [] 와 구분).
+    간격 조절·429 대기·캐시는 gemini_client 가 처리, 일일 한도 소진은 DailyQuotaExceeded 로 올라감."""
+    from src.common.gemini_client import generate, parse_json
 
-        prompt = GEMINI_PROMPT.format(skills=", ".join(skills))
-
-        for attempt in range(max_retries):
-            try:
-                response = client.models.generate_content(
-                    model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), contents=prompt
-                )
-                text = response.text.strip()
-
-                # JSON 배열 파싱
-                import re
-                match = re.search(r"\[.*?\]", text, re.DOTALL)
-                if match:
-                    pairs = json.loads(match.group())
-                    # 유효한 쌍만 필터 (from/to 모두 입력 스킬에 있어야 함)
-                    skill_set = set(skills)
-                    valid = [
-                        p for p in pairs
-                        if isinstance(p, dict)
-                        and p.get("from") in skill_set
-                        and p.get("to") in skill_set
-                        and p["from"] != p["to"]
-                    ]
-                    return valid
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    time.sleep(2 ** attempt)
-                else:
-                    logger.warning(f"Gemini 호출 실패: {e}")
-    except ImportError:
-        logger.warning("google-genai 미설치 (pip install google-genai)")
-    return []
+    pairs = parse_json(generate(GEMINI_PROMPT.format(skills=", ".join(skills)), api_key))
+    if not isinstance(pairs, list):
+        return None
+    skill_set = set(skills)
+    # 유효한 쌍만 (from/to 모두 입력 스킬에 있어야 함)
+    return [
+        p for p in pairs
+        if isinstance(p, dict)
+        and p.get("from") in skill_set
+        and p.get("to") in skill_set
+        and p["from"] != p["to"]
+    ]
 
 
 def build_prerequisite_llm(
@@ -106,8 +84,10 @@ def build_prerequisite_llm(
     for name, cid in rows:
         clusters.setdefault(cid, []).append(name)
 
+    from src.common.gemini_client import DailyQuotaExceeded
+
     llm_pairs: dict[tuple[str, str], str] = {}
-    total_clusters = len(clusters)
+    n_failed = 0
 
     for cid, skills in clusters.items():
         if len(skills) < min_cluster_size:
@@ -115,15 +95,22 @@ def build_prerequisite_llm(
             continue
 
         logger.info(f"클러스터 {cid} ({len(skills)}개 스킬): Gemini 요청 중...")
-        pairs = _call_gemini(skills, api_key)
+        try:
+            pairs = _call_gemini(skills, api_key)
+        except DailyQuotaExceeded as e:
+            logger.warning(f"Gemini 일일 한도 소진 → 남은 클러스터 생략, 내일 재실행하면 이어서 처리 ({e})")
+            break
+        if pairs is None:
+            n_failed += 1
+            logger.warning(f"  → 클러스터 {cid} Gemini 실패")
+            continue
 
         for p in pairs:
             llm_pairs[(p["from"], p["to"])] = "llm"
 
         logger.info(f"  → {len(pairs)}개 PREREQUISITE 관계 추출")
-        time.sleep(0.5)  # rate limit 방지
 
-    logger.info(f"LLM 전체: {len(llm_pairs)}개 PREREQUISITE 쌍 추출")
+    logger.info(f"LLM 전체: {len(llm_pairs)}개 PREREQUISITE 쌍 추출 (실패 클러스터 {n_failed}개)")
     return llm_pairs
 
 

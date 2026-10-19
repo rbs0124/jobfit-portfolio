@@ -100,3 +100,10 @@ models/split_info.json
 models/training_log.json
 data/processed/*.pkl.bak
 results/
+
+# Gemini 응답 캐시 (재실행 이어하기용)
+data/cache/
+
+# 병합 데이터 (jobs_phase1.pkl ~130MB, GitHub 100MB 제한) → v3는 GitHub Release로 배포
+data/processed_merged*/
+graphify-out/cache/

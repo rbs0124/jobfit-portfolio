@@ -56,6 +56,12 @@ def run(
     patience: int = 10,
     seed: int = 42,
     lr: float = 1e-3,
+    residual: bool = False,
+    aggr: str = "sum",
+    infonce_weight: float = 0.0,
+    sbert_reg_weight: float = 0.0,
+    message_passing: bool = True,
+    job_nce_weight: float = 0.0,
 ) -> None:
     """
     C6/C15 수정: default 를 group split ON 으로 변경.
@@ -90,6 +96,12 @@ def run(
         patience=patience,
         seed=seed,
         lr=lr,
+        residual=residual,
+        aggr=aggr,
+        infonce_weight=infonce_weight,
+        sbert_reg_weight=sbert_reg_weight,
+        message_passing=message_passing,
+        job_nce_weight=job_nce_weight,
     )
 
     # ── 저장 ──────────────────────────────────────────────────────────────
@@ -173,9 +185,23 @@ if __name__ == "__main__":
     parser.add_argument("--patience", type=int, default=10, help="조기종료 patience (0 = 끔)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--residual", action="store_true",
+                        help="(2026-10-07 실험) 입력 피처 보존 skip + gate·GNN 출력 (model.JobFitGNN 참고). 기본: 끔")
+    parser.add_argument("--aggr", choices=["sum", "mean"], default="sum", help="HeteroConv 관계별 합산 방식 (기본 sum)")
+    parser.add_argument("--infonce", type=float, default=0.0,
+                        help="(2026-10-07 2단계) 공고 스킬 집합 InfoNCE 손실 가중치. 0 = 끔")
+    parser.add_argument("--sbert-reg", type=float, default=0.0,
+                        help="(2026-10-07 2단계) 스킬 쌍 cos 를 SBERT 공간에 묶는 정규화 가중치. 0 = 끔")
+    parser.add_argument("--no-mp", action="store_true",
+                        help="(2026-10-08 ablation, --residual 필요) 메시지 전달 없이 skip 경로만 학습")
+    parser.add_argument("--job-nce", type=float, default=0.0,
+                        help="(2026-10-08 B) 스킬 부분집합 평균 ↔ 공고 노드 임베딩 InfoNCE 가중치. 0 = 끔")
     args = parser.parse_args()
     # C6: default 는 group split ON. --legacy-split 으로 끔.
     run(
         epochs=args.epochs, use_group_split=not args.legacy_split, predictor=args.predictor,
         select_by=args.select_by, patience=args.patience, seed=args.seed, lr=args.lr,
+        residual=args.residual, aggr=args.aggr,
+        infonce_weight=args.infonce, sbert_reg_weight=args.sbert_reg,
+        message_passing=not args.no_mp, job_nce_weight=args.job_nce,
     )

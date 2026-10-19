@@ -1,12 +1,13 @@
 """
 Phase 1 - Step 3: skills 컬럼 → 개별 스킬 리스트 추출
-방식: Regex + 구분자 파싱 (Primary), Gemini JSON fallback (모호 케이스)
+방식: Regex + 구분자 파싱 (Primary), Gemini JSON fallback (모호 케이스, 묶음 호출)
 
 판단 기준 - Gemini fallback 트리거:
   - 쉼표/줄바꿈 구분자가 없고 길이가 60자 이상 (자연어 문장 가능성)
   - 추출된 스킬 후보가 1개 이하인 경우
 """
 
+import json
 import re
 import logging
 import os
@@ -90,80 +91,33 @@ def extract_with_regex(raw_text: str) -> list[str]:
     return skills
 
 
-def extract_with_gemini(
-    raw_text: str, api_key: str, max_retries: int = 3, backoff_base: float = 2.0
-) -> list[str]:
-    """Gemini JSON fallback — 모호한 자연어 스킬 텍스트 처리.
-
-    503(UNAVAILABLE)/일시적 네트워크 오류 대비 지수 백오프 재시도 포함.
-    """
-    import time
-
-    try:
-        from google import genai
-        client = genai.Client(api_key=api_key)
-
-        prompt = (
-            "다음 텍스트에서 기술 스킬 이름만 JSON 배열로 추출하세요. "
-            "자연어 설명은 제거하고 스킬명만 반환하세요. "
-            "반드시 JSON 배열 형식만 반환하세요. 예: [\"Python\", \"Docker\"]\n\n"
-            f"텍스트: {raw_text}"
-        )
-
-        response = None
-        last_err = None
-        for attempt in range(max_retries):
-            try:
-                response = client.models.generate_content(
-                    model="gemini-3.8-flash", contents=prompt
-                )
-                last_err = None
-                break
-            except Exception as retry_err:
-                last_err = retry_err
-                msg = str(retry_err)
-                # 503(UNAVAILABLE)/일시적 연결 끊김만 재시도, 그 외(404 등)는 즉시 포기
-                if "UNAVAILABLE" in msg or "10054" in msg or "503" in msg:
-                    if attempt < max_retries - 1:
-                        time.sleep(backoff_base * (2 ** attempt))
-                        continue
-                raise
-        if last_err is not None:
-            raise last_err
-
-        text = response.text.strip()
-
-        # JSON 배열 파싱
-        import json
-        match = re.search(r"\[.*?\]", text, re.DOTALL)
-        if match:
-            skills = json.loads(match.group())
-            return [s.strip() for s in skills if isinstance(s, str) and s.strip()]
-    except Exception as e:
-        logger.warning(f"Gemini fallback 실패: {e}")
-    return []
+BATCH_PROMPT = (
+    "아래 JSON 객체의 각 값은 채용공고의 스킬 텍스트입니다. 각 텍스트에서 기술 스킬 이름만 뽑으세요. "
+    "자연어 설명은 버리고 스킬명만 남깁니다.\n"
+    "같은 키를 쓰는 JSON 객체 하나만 반환하세요. 예: {{\"0\": [\"Python\", \"Docker\"], \"1\": []}}\n\n"
+    "{payload}"
+)
 
 
-def extract_skills(
-    raw_text: str,
-    use_gemini_fallback: bool = True,
-    gemini_api_key: Optional[str] = None,
-) -> dict:
-    """
-    단일 skills 텍스트에서 스킬 리스트 추출.
-    Returns: {"skills": [...], "method": "regex" | "gemini" | "regex+gemini"}
-    """
-    regex_skills = extract_with_regex(raw_text)
+def extract_batch_with_gemini(texts: list[str], api_key: str) -> list[Optional[list[str]]]:
+    """여러 스킬 텍스트를 한 번의 호출로 처리. 텍스트별 결과, 실패한 항목은 None.
+    일일 한도 소진 시 DailyQuotaExceeded 를 그대로 올림 (호출부가 중단)."""
+    from src.common.gemini_client import generate, parse_json
 
-    if _is_ambiguous(raw_text, regex_skills) and use_gemini_fallback and gemini_api_key:
-        gemini_skills = extract_with_gemini(raw_text, gemini_api_key)
-        if gemini_skills:
-            # Regex 결과 + Gemini 결과 합집합 (중복 제거)
-            merged = list(dict.fromkeys(regex_skills + gemini_skills))
-            return {"skills": merged, "method": "regex+gemini"}
-        return {"skills": regex_skills, "method": "regex"}
+    payload = json.dumps({str(i): t for i, t in enumerate(texts)}, ensure_ascii=False)
+    out = parse_json(generate(BATCH_PROMPT.format(payload=payload), api_key))
+    if not isinstance(out, dict):
+        return [None] * len(texts)
+    res: list[Optional[list[str]]] = []
+    for i in range(len(texts)):
+        v = out.get(str(i))
+        res.append([s.strip() for s in v if isinstance(s, str) and s.strip()] if isinstance(v, list) else None)
+    return res
 
-    return {"skills": regex_skills, "method": "regex"}
+
+def extract_with_gemini(raw_text: str, api_key: str) -> list[str]:
+    """단건 호환용 (test_gemini_recovery.py). 실패 시 []."""
+    return extract_batch_with_gemini([raw_text], api_key)[0] or []
 
 
 def extract_all_skills(
@@ -172,22 +126,41 @@ def extract_all_skills(
     gemini_api_key: Optional[str] = None,
 ) -> tuple:
     """
-    DataFrame 전체 skills 컬럼 처리.
+    DataFrame 전체 skills 컬럼 처리. 모호한 행만 GEMINI_BATCH(기본 50)개씩 묶어 Gemini 호출.
+    일일 한도에 걸리면 남은 행은 regex 결과로 두고 진행 (캐시 덕에 재실행 시 이어서 처리).
     Returns: (df_with_skill_list, stats)
     """
-    import pandas as pd
+    raws = [str(r) for r in df[SKILLS]]
+    results = [extract_with_regex(r) for r in raws]
+    methods = {"regex": len(raws), "regex+gemini": 0, "gemini_failed": 0, "gemini_pending": 0}
 
-    results = []
-    methods = {"regex": 0, "gemini": 0, "regex+gemini": 0}
+    if use_gemini_fallback and gemini_api_key:
+        from src.common.gemini_client import DailyQuotaExceeded
 
-    for raw in df[SKILLS]:
-        result = extract_skills(
-            str(raw),
-            use_gemini_fallback=use_gemini_fallback,
-            gemini_api_key=gemini_api_key,
-        )
-        results.append(result["skills"])
-        methods[result["method"]] = methods.get(result["method"], 0) + 1
+        amb: dict[str, list[int]] = {}
+        for i, (r, sk) in enumerate(zip(raws, results)):
+            if _is_ambiguous(r, sk):
+                amb.setdefault(r, []).append(i)
+        texts = list(amb)
+        size = int(os.getenv("GEMINI_BATCH", "50"))
+        logger.info(f"Gemini 대상: 모호한 텍스트 {len(texts)}개 → {-(-len(texts) // size)}회 호출")
+        done = 0
+        try:
+            for b in range(0, len(texts), size):
+                chunk = texts[b:b + size]
+                for t, g in zip(chunk, extract_batch_with_gemini(chunk, gemini_api_key)):
+                    if g is None:
+                        methods["gemini_failed"] += 1
+                    elif g:
+                        for i in amb[t]:
+                            results[i] = list(dict.fromkeys(results[i] + g))
+                            methods["regex"] -= 1
+                            methods["regex+gemini"] += 1
+                done = b + len(chunk)
+                logger.info(f"  Gemini {done}/{len(texts)}")
+        except DailyQuotaExceeded as e:
+            methods["gemini_pending"] = len(texts) - done
+            logger.warning(f"Gemini 일일 한도 소진 → 남은 {len(texts) - done}개는 regex 만 사용. 내일 재실행하면 이어서 처리. ({e})")
 
     df = df.copy()
     df["skill_list"] = results

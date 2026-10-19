@@ -126,6 +126,58 @@ def _split_edges(
            ([p[0] for p in val_pairs], [p[1] for p in val_pairs])
 
 
+def _set_infonce_loss(
+    h_skill: torch.Tensor, job_skills: list[list[int]], job_groups: list, rng: random.Random,
+    batch: int, tau: float, device, job_h: torch.Tensor | None = None,
+) -> torch.Tensor | None:
+    """
+    job_h 가 주어지면 (2026-10-08 B) 짝을 'B 평균' 대신 그 공고 노드의 GNN 임베딩으로 → 검색 시 공고 쪽 표현이
+    메시지 전달(스킬·회사·직무명 이웃)을 직접 거치게 됨 (baselines.retrieve_v4_pure 형태).
+    (2026-10-07 2단계) 집합 수준 InfoNCE: 한 공고의 스킬을 겹치지 않게 둘로 나눠 (A, B) 각각 mean-pool →
+    A 의 평균이 같은 공고의 B 평균을 배치 내 다른 공고들보다 가깝게. 서빙(사용자 스킬 평균 ↔ 공고 스킬 평균)과 같은 형태.
+    job_skills 는 train 엣지만으로 만든 목록 (R4). 같은 그룹 공고는 배치에 하나만 넣어 템플릿 중복 false negative 를 줄임.
+    """
+    cand = [j for j, s in enumerate(job_skills) if len(s) >= 2]
+    rng.shuffle(cand)
+    picked, seen = [], set()
+    for j in cand:
+        g = job_groups[j] if job_groups else j
+        if g not in seen:
+            seen.add(g); picked.append(j)
+            if len(picked) >= batch:
+                break
+    if len(picked) < 2:
+        return None
+    unit = F.normalize(h_skill, dim=-1)
+    rows_a, rows_b, idx_a, idx_b = [], [], [], []
+    for r, j in enumerate(picked):
+        s = list(job_skills[j]); rng.shuffle(s)
+        k = len(s) // 2
+        idx_a += s[:k]; rows_a += [r] * k
+        idx_b += s[k:]; rows_b += [r] * (len(s) - k)
+
+    def _pool(idx, rows):
+        out = torch.zeros(len(picked), unit.shape[1], device=device)
+        out.index_add_(0, torch.tensor(rows, device=device), unit[torch.tensor(idx, device=device)])
+        return F.normalize(out, dim=-1)
+
+    a = _pool(idx_a, rows_a)
+    b = F.normalize(job_h[torch.tensor(picked, device=device)], dim=-1) if job_h is not None else _pool(idx_b, rows_b)
+    logits = a @ b.T / tau
+    target = torch.arange(len(picked), device=device)
+    return 0.5 * (F.cross_entropy(logits, target) + F.cross_entropy(logits.T, target))
+
+
+def _sbert_preserve_loss(h_skill: torch.Tensor, sbert: torch.Tensor, n_pairs: int, gen: torch.Generator) -> torch.Tensor:
+    """(2026-10-07 2단계) 무작위 스킬 쌍의 cos 가 SBERT 공간의 cos 에서 벗어나지 않게 (MSE)."""
+    n = h_skill.shape[0]
+    i = torch.randint(0, n, (n_pairs,), generator=gen).to(h_skill.device)
+    j = torch.randint(0, n, (n_pairs,), generator=gen).to(h_skill.device)
+    cos_h = F.cosine_similarity(h_skill[i], h_skill[j], dim=-1)
+    cos_s = F.cosine_similarity(sbert[i], sbert[j], dim=-1)
+    return F.mse_loss(cos_h, cos_s)
+
+
 @torch.no_grad()
 def collapse_metrics(h: dict) -> dict:
     """
@@ -160,6 +212,13 @@ def train(
     seed: int = 42,
     tau: float = 0.1,
     log_every: int = 10,
+    residual: bool = False,
+    aggr: str = "sum",
+    infonce_weight: float = 0.0,       # 2026-10-07 2단계: 집합 InfoNCE 가중치 (0 = 끔, 기존 동작)
+    sbert_reg_weight: float = 0.0,     # 2026-10-07 2단계: SBERT cos 보존 정규화 가중치 (0 = 끔)
+    infonce_batch: int = 1024,
+    job_nce_weight: float = 0.0,       # 2026-10-08 B: 스킬 부분집합 평균 ↔ 공고 노드 임베딩 InfoNCE (0 = 끔)
+    message_passing: bool = True,      # 2026-10-08 ablation: False = skip 경로만 (그래프 이웃 미사용)
 ) -> tuple[JobFitGNN, dict, dict]:
     # 반환: (model, best_state, mp_edge_dict_train_only)
     if select_by not in ("val_loss", "last"):
@@ -173,7 +232,8 @@ def train(
     job_dim = data["job"].x.shape[1]
     company_dim = data["company"].x.shape[1]
 
-    model = JobFitGNN(skill_dim, job_dim, company_dim, hidden_dim, output_dim).to(device)
+    model = JobFitGNN(skill_dim, job_dim, company_dim, hidden_dim, output_dim, residual=residual, aggr=aggr,
+                      message_passing=message_passing).to(device)
     predictor = make_predictor(predictor_kind, output_dim, tau=tau).to(device)
     params = list(model.parameters()) + list(predictor.parameters())
     optimizer = torch.optim.Adam(params, lr=lr)
@@ -257,6 +317,14 @@ def train(
         t_vn_s = torch.tensor(vn_skills, dtype=torch.long, device=device)
     train_rng = random.Random(seed + 2)
 
+    # 2단계 손실 준비 — train 엣지만 사용 (R4)
+    train_job_skills: list[list[int]] = [[] for _ in range(len(job_categories))]
+    for j, s in zip(train_j, train_s):
+        train_job_skills[j].append(s)
+    nce_rng = random.Random(seed + 3)
+    reg_gen = torch.Generator().manual_seed(seed + 4)
+    sbert_x = x_dict["skill"][:, :384]  # data_builder: skill 피처 앞 384 = SBERT
+
     best_val_loss = float("inf")
     best_state = None
     best_epoch = 0
@@ -286,6 +354,23 @@ def train(
         scores = torch.cat([pos_scores, neg_scores])
         labels = torch.cat([torch.ones_like(pos_scores), torch.zeros_like(neg_scores)])
         train_loss = F.binary_cross_entropy_with_logits(scores, labels)
+        rec_extra = {}
+        if infonce_weight > 0:
+            nce = _set_infonce_loss(h["skill"], train_job_skills, node_id_map.get("job_groups"), nce_rng,
+                                    infonce_batch, tau, device)
+            if nce is not None:
+                train_loss = train_loss + infonce_weight * nce
+                rec_extra["infonce"] = round(float(nce.item()), 5)
+        if job_nce_weight > 0:
+            jn = _set_infonce_loss(h["skill"], train_job_skills, node_id_map.get("job_groups"), nce_rng,
+                                   infonce_batch, tau, device, job_h=h["job"])
+            if jn is not None:
+                train_loss = train_loss + job_nce_weight * jn
+                rec_extra["job_nce"] = round(float(jn.item()), 5)
+        if sbert_reg_weight > 0:
+            reg = _sbert_preserve_loss(h["skill"], sbert_x, 8192, reg_gen)
+            train_loss = train_loss + sbert_reg_weight * reg
+            rec_extra["sbert_reg"] = round(float(reg.item()), 5)
         train_loss.backward()
         optimizer.step()
 
@@ -301,7 +386,7 @@ def train(
             else:
                 val_loss = float(train_loss.item())
 
-        rec = {"epoch": epoch, "train_loss": round(float(train_loss.item()), 5), "val_loss": round(val_loss, 5)}
+        rec = {"epoch": epoch, "train_loss": round(float(train_loss.item()), 5), "val_loss": round(val_loss, 5), **rec_extra}
         if epoch == 1 or epoch % log_every == 0 or epoch == epochs:
             rec.update({k: round(v, 5) for k, v in collapse_metrics(h_val).items()})
             logger.info(
@@ -342,6 +427,11 @@ def train(
     best_state["train_info"] = {
         **split_meta,
         "seed": seed, "predictor": predictor_kind, "tau": tau, "select_by": select_by,
+        "residual": residual, "aggr": aggr,
+        "message_passing": message_passing,
+        "infonce_weight": infonce_weight, "sbert_reg_weight": sbert_reg_weight, "infonce_batch": infonce_batch,
+        "job_nce_weight": job_nce_weight,
+        "gate": {k: float(v.detach().cpu()) for k, v in model.gate.items()} if residual else None,
         "epochs_requested": epochs, "epochs_run": len(history), "best_epoch": best_epoch,
         "best_val_loss": best_val_loss, "lr": lr, "patience": patience,
         "n_train_edges": len(train_j), "n_val_edges": len(val_j),

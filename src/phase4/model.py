@@ -28,8 +28,26 @@ class JobFitGNN(nn.Module):
         company_dim: int,
         hidden_dim: int = 256,
         output_dim: int = 128,
+        residual: bool = False,
+        aggr: str = "sum",
+        message_passing: bool = True,
     ):
+        """
+        residual (2026-10-07 실험, 기본 꺼짐): 출력 = skip(입력 피처) + gate · GNN 출력 (skill, job).
+          입력 피처(skill = SBERT 384 + importance + cluster)를 선형 투영으로 그대로 보존하고, 그래프 메시지 전달 결과는
+          gate(0 에서 시작하는 ReZero 방식 스칼라)만큼만 더한다 → 'SBERT 의미 정보 위에 그래프 정보를 더한다' 는
+          원래 의도를 구조로 보장. 배경: 기존 구조는 입력 보존 경로가 없어 SBERT 대비 의미 정보 손실
+          (results/COMPARISON_kaggle_vs_merged_20261006.md 10·11절).
+        aggr: HeteroConv 관계별 출력 합산 방식 (기존 'sum'). 'mean' 은 관계 수에 따른 크기 차이를 줄임.
+        message_passing=False (2026-10-08 ablation 전용, residual 필요): 출력 = skip(입력 피처) 만 — 그래프 이웃을 보지 않음.
+          같은 학습 목표에서 메시지 전달의 기여를 분리하기 위함. 서빙(deps.py)은 이 모드를 로드하지 않는다.
+        """
         super().__init__()
+        if not message_passing and not residual:
+            raise ValueError("message_passing=False 는 residual=True 일 때만 (skip 경로가 출력)")
+        self.message_passing = message_passing
+        self.residual = residual
+        self.aggr = aggr
 
         # 입력 차원 정규화 (노드 타입별 → hidden_dim)
         self.skill_proj   = nn.Linear(skill_dim,   hidden_dim)
@@ -45,7 +63,7 @@ class JobFitGNN(nn.Module):
             ("skill", "co_occurs",    "skill"): SAGEConv(hidden_dim, hidden_dim),
             # E1: PREREQUISITE 방향성 유지 (존재 시)
             ("skill", "prerequisite", "skill"): SAGEConv(hidden_dim, hidden_dim),
-        }, aggr="sum")
+        }, aggr=aggr)
 
         # Layer 2
         self.conv2 = HeteroConv({
@@ -54,11 +72,17 @@ class JobFitGNN(nn.Module):
             ("company", "hires",      "job"):   SAGEConv(hidden_dim, output_dim),
             ("skill", "co_occurs",    "skill"): SAGEConv(hidden_dim, output_dim),
             ("skill", "prerequisite", "skill"): SAGEConv(hidden_dim, output_dim),
-        }, aggr="sum")
+        }, aggr=aggr)
 
         self.output_dim = output_dim
+        if residual:
+            # company 는 어떤 엣지의 도착 타입도 아니라 GNN 출력이 없음 → skill/job 만
+            self.skip = nn.ModuleDict({"skill": nn.Linear(skill_dim, output_dim), "job": nn.Linear(job_dim, output_dim)})
+            self.gate = nn.ParameterDict({k: nn.Parameter(torch.zeros(1)) for k in ("skill", "job")})
 
     def forward(self, x_dict: dict, edge_index_dict: dict) -> dict:
+        if not self.message_passing:
+            return {k: self.skip[k](x_dict[k]) for k in ("skill", "job")}
         # 입력 투영
         h = {
             "skill":   F.relu(self.skill_proj(x_dict["skill"])),
@@ -75,6 +99,9 @@ class JobFitGNN(nn.Module):
         h2 = self.conv2(h, edge_index_dict)
         h = {k: h2[k] if h2.get(k) is not None else h[k] for k in h}
 
+        if self.residual:
+            for k in ("skill", "job"):
+                h[k] = self.skip[k](x_dict[k]) + self.gate[k] * h[k]
         return h
 
     def encode_user(self, skill_embeddings: torch.Tensor) -> torch.Tensor:

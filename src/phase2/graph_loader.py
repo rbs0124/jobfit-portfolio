@@ -188,11 +188,12 @@ def load_job_nodes(driver: Driver, df: pd.DataFrame, batch_size: int = 2000) -> 
             "category": str(row.get("category", "Unknown")),
             "company": _clean_str(row.get(COMPANY, "")),
             "source": _clean_str(row.get("source", "kaggle")) or "kaggle",
-            "work_type": str(row.get(WORK_TYPE, "")),
-            "experience": str(row.get(EXPERIENCE, "")),
-            "country": str(row.get(COUNTRY, "")),
-            "salary_range": str(row.get(SALARY_RANGE, "")),
-            "description": str(row.get(JOB_DESCRIPTION, ""))[:500],
+            # 2026-10-06: 결측(NaN)이 str() 로 'nan' 문자열이 되어 저장되던 문제 (work_type 77% 등) → _clean_str
+            "work_type": _clean_str(row.get(WORK_TYPE, "")),
+            "experience": _clean_str(row.get(EXPERIENCE, "")),
+            "country": _clean_str(row.get(COUNTRY, "")),
+            "salary_range": _clean_str(row.get(SALARY_RANGE, "")),
+            "description": _clean_str(row.get(JOB_DESCRIPTION, ""))[:500],
         })
 
     with driver.session() as session:

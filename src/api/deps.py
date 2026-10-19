@@ -114,8 +114,11 @@ class ModelStore:
         # ModelMeta — 산출물 차원/버전/trained 여부
         self.meta: Optional[ModelMeta] = None
         self.meta_issues: list[str] = []
+        # 2026-10-07: /jobs/match 후보용 (공고 job_id 목록, 공고 스킬 mean-pool 행렬) — jobs._job_skill_index 가 첫 요청 때 채움
+        self.job_skill_index: Optional[tuple[list, np.ndarray]] = None
 
     def load(self):
+        self.job_skill_index = None  # 모델이 바뀌면 스킬 임베딩도 바뀜 → 재계산
         paths = get_gnn_artifact_paths()
         weights_path = paths["weights"]
         config_path = paths["model_config"]
@@ -220,6 +223,8 @@ class ModelStore:
             company_dim=company_dim_inferred or (25 + n_clusters),
             hidden_dim=self.model_config.get("gnn_hidden_dim", 256),
             output_dim=self.model_config.get("gnn_output_dim", 128),
+            # 2026-10-07: residual 구조로 학습된 weights 는 skip 층을 가짐 → 자동 감지 (aggr 는 파라미터에 영향 없음)
+            residual=any(k.startswith("skip.") for k in state["model"]),
         )
         try:
             self.model.load_state_dict(state["model"])

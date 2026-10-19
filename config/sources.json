@@ -5,66 +5,138 @@
     "내부 필수 컬럼: job_id, job_title, role, skills, company. Role 이 없으면 role_from_title=true.",
     "preferred_skills: 우대 스킬 컬럼이 있는 소스만 (→ Neo4j PREFERS 엣지, V3 평가에 사용).",
     "Dice / LinkedIn 은 파일을 받은 뒤 python scripts/inspect_dataset.py <파일> 로 실제 컬럼명을 확인하고 columns 를 맞춘 다음 enabled=true 로 켤 것.",
-    "template_cap: (소스, 카테고리, 직무명 템플릿, 표준 스킬셋)이 같은 공고는 최대 N건만 유지 (템플릿 복제로 인한 과적합/평가 누수 완화). null 이면 끔."
+    "template_cap: (소스, 카테고리, 직무명 템플릿, 표준 스킬셋)이 같은 공고는 최대 N건만 유지 (템플릿 복제로 인한 과적합/평가 누수 완화). null 이면 끔.",
+    "2026-10-06 실제 컬럼 확인: Dice 'jobid' 는 'Dice Id : 10110693' 형태의 광고주 ID 로 22,000건 중 고유값 4,415개 → 공고 ID 로 쓰면 drop_duplicates 에서 대부분 소실. 고유 키 uniq_id 사용. Dice 원본에 우대 스킬 컬럼 없음 → PREFERS 0건 (V3 ≡ V2 유지)."
   ],
   "template_cap": 100,
   "sources": [
     {
       "name": "kaggle",
-      "enabled": true,
+      "enabled": false,
       "path": "data/raw/job_descriptions.csv"
     },
     {
       "name": "naukri",
-      "enabled": false,
+      "enabled": true,
       "paths": [
         "data/raw/archive/naukri_software_engineer.csv",
         "data/raw/archive/naukri_data_scientist.csv"
       ],
       "columns": {
-        "job_id": ["jobId"],
-        "job_title": ["title"],
-        "company": ["companyName"],
-        "skills": ["tagsAndSkills"],
-        "job_description": ["jobDescription"],
-        "experience": ["experience"],
-        "salary_range": ["salary"],
-        "job_posting_date": ["createdDate"]
+        "job_id": [
+          "jobId"
+        ],
+        "job_title": [
+          "title"
+        ],
+        "company": [
+          "companyName"
+        ],
+        "skills": [
+          "tagsAndSkills"
+        ],
+        "job_description": [
+          "jobDescription"
+        ],
+        "experience": [
+          "experience"
+        ],
+        "salary_range": [
+          "salary"
+        ],
+        "job_posting_date": [
+          "createdDate"
+        ]
       },
-      "defaults": {"country": "India"},
+      "defaults": {
+        "country": "India"
+      },
       "role_from_title": true,
       "id_prefix": "naukri:"
     },
     {
       "name": "dice",
-      "enabled": false,
-      "path": "data/raw/dice/dice_com_jobs.csv",
+      "enabled": true,
+      "path": "data/raw/dice/dice_com-job_us_sample.csv",
       "columns": {
-        "job_id": ["jobid", "job_id", "uniq_id", "id"],
-        "job_title": ["jobtitle", "job_title", "title"],
-        "company": ["company", "company_name"],
-        "skills": ["mandatory_skills", "Mandatory Skills", "required_skills", "skills"],
-        "preferred_skills": ["optional_skills", "Optional Skills", "preferred_skills"],
-        "job_description": ["jobdescription", "job_description", "description"],
-        "work_type": ["employmenttype_jobstatus", "employment_type"],
-        "job_posting_date": ["postdate", "post_date"]
+        "job_id": [
+          "uniq_id"
+        ],
+        "job_title": [
+          "jobtitle",
+          "job_title",
+          "title"
+        ],
+        "company": [
+          "company",
+          "company_name"
+        ],
+        "skills": [
+          "mandatory_skills",
+          "Mandatory Skills",
+          "required_skills",
+          "skills"
+        ],
+        "preferred_skills": [
+          "optional_skills",
+          "Optional Skills",
+          "preferred_skills"
+        ],
+        "job_description": [
+          "jobdescription",
+          "job_description",
+          "description"
+        ],
+        "work_type": [
+          "employmenttype_jobstatus",
+          "employment_type"
+        ],
+        "job_posting_date": [
+          "postdate",
+          "post_date"
+        ]
       },
-      "defaults": {"country": "USA"},
+      "defaults": {
+        "country": "USA"
+      },
       "role_from_title": true,
       "id_prefix": "dice:"
     },
     {
       "name": "linkedin",
-      "enabled": false,
-      "path": "data/raw/linkedin/software_engineer_job_postings.csv",
+      "enabled": true,
+      "path": "data/raw/linkedin/postings.csv",
       "columns": {
-        "job_id": ["job_id", "job_link", "id"],
-        "job_title": ["job_title", "title"],
-        "company": ["company", "company_name"],
-        "skills": ["job_skills", "skills"],
-        "job_description": ["job_summary", "description", "job_description"],
-        "work_type": ["job_type", "work_type"],
-        "job_posting_date": ["first_seen", "posted_date"]
+        "job_id": [
+          "job_id",
+          "job_link",
+          "id"
+        ],
+        "job_title": [
+          "job_title",
+          "title"
+        ],
+        "company": [
+          "company",
+          "company_name"
+        ],
+        "skills": [
+          "job_skills",
+          "skills"
+        ],
+        "job_description": [
+          "job_summary",
+          "description",
+          "job_description"
+        ],
+        "work_type": [
+          "job_type",
+          "work_type"
+        ],
+        "job_posting_date": [
+          "first_seen",
+          "posted_date"
+        ]
       },
       "defaults": {},
       "role_from_title": true,

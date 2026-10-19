@@ -6,6 +6,7 @@ Phase 1 전체 파이프라인 실행 스크립트
   python run_phase1.py --sources --no-gemini                                  # v0.2: config/sources.json 의 enabled 소스 전부 병합
   python run_phase1.py --sources --template-cap 50                            # 템플릿 복제 상한 지정
   python run_phase1.py --data ... --template-cap 100                          # 단일 파일에도 상한 적용 가능 (기본: 끔)
+  python run_phase1.py --sources --no-gemini --min-skill-df 5 --skill-stoplist config/skill_stoplist.json   # (실험) 스킬 사전 정제
 
 산출물 (data/processed/):
   - jobs_phase1.pkl          (정제된 DataFrame — v0.2: source, canonical_preferred_skills 컬럼 추가)
@@ -21,10 +22,12 @@ v0.2 원칙
 """
 
 import argparse
+import html
 import json
 import logging
 import os
 import pickle
+import re
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -43,7 +46,7 @@ from src.phase1.loader import load_raw_data, filter_data, filter_non_it
 from src.phase1.categorizer import categorize_jobs
 from src.phase1.skill_extractor import extract_all_skills, extract_with_regex
 from src.phase1.skill_normalizer import SkillNormalizer
-from src.common.dataset_schema import JOB_ID, JOB_TITLE
+from src.common.dataset_schema import JOB_DESCRIPTION, JOB_ID, JOB_TITLE
 
 
 def _prepare_one(df: pd.DataFrame, name: str, gemini_api_key, sample: bool) -> tuple[pd.DataFrame, dict]:
@@ -69,6 +72,17 @@ def _prepare_one(df: pd.DataFrame, name: str, gemini_api_key, sample: bool) -> t
         df["preferred_skill_list"] = [[] for _ in range(len(df))]
     stats["rows_after_extraction"] = len(df)
     return df, stats
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_html(text):
+    """2026-10-06: Naukri 설명의 52.7% 에 <br> 등이 섞여 Phase4 TF-IDF 어휘(500개)에 br/li/ul/div/strong/span 이
+    들어가던 문제. 태그 → 공백, 엔티티(&nbsp; 등) 해제, 공백 정리. 결측은 그대로."""
+    if not isinstance(text, str):
+        return text
+    return " ".join(html.unescape(_TAG_RE.sub(" ", text)).split())
 
 
 def _title_key(title: str) -> str:
@@ -100,6 +114,38 @@ def apply_template_cap(df: pd.DataFrame, cap: int | None, seed: int = 42) -> tup
     return kept.reset_index(drop=True), stats
 
 
+def prune_skill_vocab(df: pd.DataFrame, normalizer: SkillNormalizer, min_df: int | None,
+                      stoplist_path: str | None) -> dict:
+    """(실험, 기본 꺼짐) 등장 공고 수 < min_df 인 표준 스킬과 불용어 스킬을 사전·임베딩·공고에서 함께 제거.
+
+    canonical_skills.json 의 i번째 == skill_embeddings.npy 의 i번째 행 (C15) 을 유지하도록 같이 자른다.
+    """
+    if not min_df and not stoplist_path:
+        return {"enabled": False}
+    from collections import Counter
+    stop: set[str] = set()
+    if stoplist_path:
+        with open(stoplist_path, encoding="utf-8") as f:
+            stop = {s.lower() for s in json.load(f)["stoplist"]}
+    counts = Counter(s for lst in df["canonical_skills"] for s in lst)
+    keep = {s for s in normalizer.canonical_skills
+            if counts.get(s, 0) >= (min_df or 0) and s.lower() not in stop}
+    idx = [i for i, s in enumerate(normalizer.canonical_skills) if s in keep]
+    before = len(normalizer.canonical_skills)
+    normalizer.canonical_skills = [normalizer.canonical_skills[i] for i in idx]
+    normalizer.canonical_embeddings = normalizer.canonical_embeddings[idx]
+    normalizer.skill_map = {raw: c for raw, c in normalizer.skill_map.items() if c in keep}
+    df["canonical_skills"] = [[s for s in lst if s in keep] for lst in df["canonical_skills"]]
+    df["canonical_preferred_skills"] = [[s for s in lst if s in keep] for lst in df["canonical_preferred_skills"]]
+    stats = {
+        "enabled": True, "min_df": min_df, "stoplist": stoplist_path, "stoplist_size": len(stop),
+        "canonical_before": before, "canonical_after": len(idx),
+        "removed_by_stoplist": sum(1 for s in counts if s.lower() in stop),
+    }
+    logger.info(f"스킬 사전 정제: {stats}")
+    return stats
+
+
 def run(
     data_path: str | None = None,
     sample: bool = False,
@@ -107,6 +153,8 @@ def run(
     use_sources: bool = False,
     sources_path: str | None = None,
     template_cap: int | None = None,
+    min_skill_df: int | None = None,
+    skill_stoplist: str | None = None,
 ) -> None:
     processed_dir = get_processed_dir()
     processed_dir.mkdir(parents=True, exist_ok=True)
@@ -149,6 +197,8 @@ def run(
         logger.error("처리할 공고가 없습니다.")
         return
     df = pd.concat(frames, ignore_index=True)
+    if JOB_DESCRIPTION in df.columns:
+        df[JOB_DESCRIPTION] = df[JOB_DESCRIPTION].map(strip_html)
     dup = df.duplicated(subset=[JOB_ID]).sum()
     if dup:
         logger.warning(f"소스 간 job_id 중복 {dup}건 제거 (id_prefix 확인)")
@@ -163,13 +213,14 @@ def run(
 
     normalizer = SkillNormalizer(threshold=get_skill_similarity_threshold())
     normalizer.build_canonical_set(all_raw_skills)
-    normalizer.save(processed_dir)
 
     df["canonical_skills"] = df["skill_list"].apply(normalizer.normalize_skill_list)
     df["canonical_preferred_skills"] = [
         [s for s in normalizer.normalize_skill_list(pref) if s not in set(req)]
         for pref, req in zip(df["preferred_skill_list"], df["canonical_skills"])
     ]
+    all_stats["skill_prune"] = prune_skill_vocab(df, normalizer, min_skill_df, skill_stoplist)
+    normalizer.save(processed_dir)
 
     before = len(df)
     df = df[df["canonical_skills"].apply(len) > 0].reset_index(drop=True)
@@ -216,8 +267,13 @@ if __name__ == "__main__":
                         help="(소스,카테고리,직무명,스킬셋) 동일 공고 최대 건수. --sources 모드 기본값은 sources.json")
     parser.add_argument("--sample", action="store_true", help="소스별 상위 50건만 (빠른 테스트)")
     parser.add_argument("--no-gemini", action="store_true", help="Gemini fallback 비활성화")
+    parser.add_argument("--min-skill-df", type=int, default=None,
+                        help="(실험) 등장 공고 수가 이보다 적은 표준 스킬 제거. 기본: 끔")
+    parser.add_argument("--skill-stoplist", default=None,
+                        help="(실험) 불용어 스킬 목록 JSON (예: config/skill_stoplist.json). 기본: 끔")
     args = parser.parse_args()
     run(
         data_path=args.data, sample=args.sample, no_gemini=args.no_gemini,
         use_sources=args.sources, sources_path=args.sources_config, template_cap=args.template_cap,
+        min_skill_df=args.min_skill_df, skill_stoplist=args.skill_stoplist,
     )

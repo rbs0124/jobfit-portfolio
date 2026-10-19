@@ -1,0 +1,25 @@
+{
+  "_comment": [
+    "scripts/derive_preferred_skills.py 설정 — 원본 데이터에 없는 '추정 우대 스킬'(PREFERS {source:'derived'})을 직군별 통계로 만든다.",
+    "규칙: 직군(category)마다, allowlist(언어·툴) 안에서 '직군 내 등장 비율 >= min_share' 이고 '전체 대비 lift >= min_lift' 인 스킬을",
+    "      비율 높은 순으로 최대 top_k 개 고른다 → 그 직군 공고 중 해당 스킬이 REQUIRES 에 없는 공고에 PREFERS {weight, source:'derived'} 추가.",
+    "lift = (직군 내 비율) / (전체 공고 내 비율). 1 보다 크면 그 직군에서 특히 자주 쓰인다는 뜻 (Git 처럼 모든 직군에 흔한 스킬은 걸러짐).",
+    "allowlist: 개념어(Agile, Data analysis, Machine Learning, Security ...)나 자격증(CISSP)·데이터 형식(JSON, XML)은 제외하고 언어·프레임워크·DB·플랫폼·툴만.",
+    "제거: python scripts/derive_preferred_skills.py --remove  (source:'derived' 엣지만 삭제, 원본 PREFERS 는 건드리지 않음)"
+  ],
+  "min_share": 0.10,
+  "min_lift": 1.2,
+  "top_k": 5,
+  "weight": 0.5,
+  "allowlist": [
+    "Java", "JavaScript", "TypeScript", "Python", "C++", "C#", "C", "Go", "Rust", "Ruby", "PHP", "Scala", "Kotlin", "Swift", "R", "Dart",
+    "SQL", "MySQL", "PostgreSQL", "Oracle", "SQL Server", "MongoDB", "Redis", "SQLite", "NoSQL", "Elasticsearch", "Cassandra",
+    "HTML", "CSS", "React", "Angular", "Vue.js", "Node.js", "Next.js", "Express.js", "jQuery", "bootstrap", "Redux", "Wordpress",
+    "Spring", "Spring Boot", "Hibernate", "Django", "Flask", ".NET", ".NET Core", "ASP.Net",
+    "Linux", "Windows", "Git", "Docker", "Kubernetes", "Jenkins", "Terraform", "Ansible", "AWS", "Azure", "GCP", "Shell scripting", "Powershell",
+    "Spark", "Pyspark", "Hadoop", "Kafka", "Airflow", "Tableau", "power bi", "Excel", "Snowflake", "Databricks",
+    "TensorFlow", "PyTorch", "scikit-learn", "Pandas", "Keras",
+    "Android", "IOS", "Android SDK", "android studio", "Xcode", "Flutter", "React Native",
+    "Selenium", "JIRA", "Maven", "SIEM", "Splunk", "Wireshark"
+  ]
+}

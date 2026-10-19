@@ -1,0 +1,23 @@
+{
+  "_comment": [
+    "run_phase1.py --skill-stoplist 로 켜는 표준 스킬 불용어 (기본은 꺼짐). 대소문자 무시.",
+    "2026-10-06 실험: Naukri tagsAndSkills 등 실데이터 상위 200개 표준 스킬 중 '기술 스킬이 아닌 것'만 보수적으로 고름 —",
+    "일반 단어(Development, Coding, Software ...), 소프트 스킬(Communication, Analytical ...), 직급/직무명(Senior, Developer, Manager ...),",
+    "업종(Healthcare, Consulting) 등. Cloud / Testing / Networking / Security / Agile / mobile 처럼 넓지만 기술 영역인 것은 남김.",
+    "src/eval/test_cases.py 의 스킬 60개와 겹치는 항목 없음 (2026-10-06 확인).",
+    "v3 추가: 스킬 칸의 안내 문구/직급이 스킬로 들어간 것 (공고 131건, 이 중 47건은 스킬 전부가 이것) — 'See job description' 등."
+  ],
+  "stoplist": [
+    "Development", "Coding", "Front end", "Backend", "Computer science", "Debugging",
+    "Web technologies", "Software Development", "Troubleshooting", "Web development",
+    "Analytical", "Software Engineering", "Programming", "Software", "Architecture",
+    "Application development", "Management", "Software design", "Open source",
+    "Manager Technology", "Healthcare", "Consulting", "Information technology", "Data",
+    "design", "Application", "Analytical skills", "Manager Quality Assurance", "microsoft",
+    "Senior", "Developer", "Communication", "Usage", "PDF", "Operations", "Scalability",
+    "Continuous improvement", "End", "technical", "Communication Skills", "Engineering",
+    "Interpersonal skills", "code",
+    "See job description", "See job overview.", "Refer to Job Description", "Engineering General",
+    "experience", "Lead"
+  ]
+}

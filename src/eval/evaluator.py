@@ -41,12 +41,15 @@ from src.eval.baselines import (
     retrieve_v3_weighted_jaccard,
     retrieve_v4_gnn,
     retrieve_v4_pure,
+    retrieve_v4_skillmean,
+    retrieve_v4_skillmean_rr,
 )
 from src.phase1.skill_normalizer import SkillNormalizer
 
 logger = logging.getLogger(__name__)
 
-METHODS = ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage", "V4_pure"]
+METHODS = ["V1_keyword", "V2_jaccard", "V3_weighted_jaccard", "V4_graphsage", "V4_pure",
+           "V4_skillmean", "V4_skillmean_rr"]
 
 
 def _retrieve_all(canonical: list[str], store, pool: list[dict], top_k: int = 10) -> dict[str, list[str]]:
@@ -56,6 +59,8 @@ def _retrieve_all(canonical: list[str], store, pool: list[dict], top_k: int = 10
         "V3_weighted_jaccard": retrieve_v3_weighted_jaccard(canonical, pool, top_k=top_k),
         "V4_graphsage": retrieve_v4_gnn(canonical, store, pool, top_k=top_k),
         "V4_pure": retrieve_v4_pure(canonical, store, pool, top_k=top_k),
+        "V4_skillmean": retrieve_v4_skillmean(canonical, store, pool, top_k=top_k),
+        "V4_skillmean_rr": retrieve_v4_skillmean_rr(canonical, store, pool, top_k=top_k),
     }
 
 

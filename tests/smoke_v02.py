@@ -150,6 +150,24 @@ T.train(data, nmap, epochs=5, predictor_kind="mlp", select_by="val_loss", seed=1
 T.train(data, nmap, epochs=5, use_group_split=False, predictor_kind="cosine", select_by="last", seed=1)
 check(True, "mlp predictor and legacy random split run")
 
+# 2026-10-07: residual(skip + gate) 구조 — gate 가 0 에서 학습되고, aggr=mean 도 동작
+_, rb, _ = T.train(data, nmap, epochs=10, predictor_kind="cosine", select_by="last", seed=1, residual=True, aggr="mean")
+g = rb["train_info"]["gate"]
+check(g is not None and all(abs(v) > 0 for v in g.values()), f"residual gate learned from 0: {g}")
+
+# 2026-10-07 2단계: 집합 InfoNCE + SBERT 보존 손실이 기록되고 유한
+_, nb, _ = T.train(data, nmap, epochs=5, predictor_kind="cosine", select_by="last", seed=1, residual=True,
+                   infonce_weight=1.0, sbert_reg_weight=1.0, infonce_batch=64)
+last = nb["train_info"]["history"][-1]
+_, mb, _ = T.train(data, nmap, epochs=3, predictor_kind="cosine", select_by="last", seed=1, residual=True,
+                   infonce_weight=1.0, infonce_batch=64, message_passing=False)
+check(mb["train_info"]["message_passing"] is False and np.isfinite(mb["train_info"]["history"][-1]["train_loss"]),
+      "no message passing ablation trains")
+_, jb, _ = T.train(data, nmap, epochs=3, predictor_kind="cosine", select_by="last", seed=1, residual=True,
+                   job_nce_weight=1.0, infonce_batch=64)
+check(np.isfinite(jb["train_info"]["history"][-1].get("job_nce", np.nan)), "job-node InfoNCE (B) trains")
+check(np.isfinite(last.get("infonce", np.nan)) and np.isfinite(last.get("sbert_reg", np.nan)), f"stage2 losses {last}")
+
 # ── 평가 ──────────────────────────────────────────────────────────────────
 import pickle  # noqa: E402
 
