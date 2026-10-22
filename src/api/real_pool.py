@@ -3,7 +3,7 @@ Real Pool — 학습 도메인 밖의 실공고 풀.
 
 설계:
   - 학습: Kaggle 25만건으로 GNN/임베딩 학습 → skill embedding 공간 고정
-  - 서빙: 한국 실공고(사람인/원티드) 수백~수천건을 별도 풀로 보관
+  - 서빙: 한국 실공고(국내 채용 사이트) 수백~수천건을 별도 풀로 보관
   - 추천 시 학습된 skill embedding으로 user/공고 모두 mean-pool → cosine top-K
 
 학습 풀과 분리한 이유:

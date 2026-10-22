@@ -1,6 +1,6 @@
 """
 공고 매칭 라우터 (기능 1 · 2)
-- POST /jobs/match   : 스킬 기반 공고 매칭 (GNN Explore + Jaccard Exploit)
+- POST /jobs/match   : 스킬 기반 공고 매칭 (GNN·SBERT 혼합 Explore + 직무 방향성 Exploit)
 - POST /jobs/gap     : Gap Analysis (missing skills + priority)
 """
 
@@ -48,15 +48,42 @@ def _jaccard(set_a: set, set_b: set) -> float:
     return len(set_a & set_b) / len(set_a | set_b)
 
 
+def _hyb_unit(store: ModelStore) -> np.ndarray:
+    """2026-10-22: 스킬 벡터 = [0.5·unit(SBERT) ; 0.5·unit(GNN)] (HYB). 평가 S2 HYB_sm 과 같은 정의
+    (paper/KR_SETS_RESULTS_20261022.md). SBERT 는 정규화기가 읽은 processed_dir/skill_embeddings.npy —
+    행 순서가 GNN 노드 순서와 다르면 GNN 만 쓴다."""
+    gnn = store.skill_embeddings
+    cached = _HYB_CACHE.get(id(gnn))
+    if cached is not None:
+        return cached
+    norm = get_normalizer()
+    sbert = norm.canonical_embeddings
+    s2i = store.node_id_map.get("skill", {})
+    if sbert is None or sbert.shape[0] != gnn.shape[0] or any(
+        s2i.get(name) != i for i, name in enumerate(norm.canonical_skills)
+    ):
+        logger.warning("SBERT 스킬 임베딩이 GNN 노드 순서와 다름 — HYB 대신 GNN 스킬 임베딩만 사용")
+        unit = unit_rows(gnn)
+    else:
+        unit = unit_rows(np.hstack([0.5 * unit_rows(sbert), 0.5 * unit_rows(gnn)]))
+    _HYB_CACHE.clear()   # 모델 재로딩 시 이전 배열 캐시 버림
+    _HYB_CACHE[id(gnn)] = unit
+    return unit
+
+
+_HYB_CACHE: dict[int, np.ndarray] = {}
+
+
 def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray]:
     """그래프 전체 공고의 '스킬 임베딩 mean-pool' 행렬 (첫 요청 때 1회 계산 후 store 에 캐시).
-    서빙용 skill_embeddings 사용 (평가는 train-only — C4). 공고 스킬은 REQUIRES|PREFERS (응답 job_skills 와 동일).
+    서빙용 skill_embeddings 사용 (평가는 train-only — C4).
+    2026-10-22: 공고 스킬은 REQUIRES 만 (평가와 같음 — 우대 스킬은 정답·검색 집합에서 제외), 스킬 벡터는 HYB.
     [한계] 서버 기동 후 그래프에 추가된 공고는 재시작 전까지 후보에 없음 (기존 job_embeddings 캐시와 같은 성질)."""
     if store.job_skill_index is None:
-        unit = unit_rows(store.skill_embeddings)
+        unit = _hyb_unit(store)
         s2i = store.node_id_map.get("skill", {})
         rows = neo4j.run(
-            "MATCH (j:Job)-[:REQUIRES|PREFERS]->(s:Skill) "
+            "MATCH (j:Job)-[:REQUIRES]->(s:Skill) "
             "RETURN j.job_id AS job_id, collect(DISTINCT s.name) AS skills ORDER BY job_id"
         )
         ids, vecs = [], []
@@ -70,7 +97,7 @@ def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray]:
     return store.job_skill_index
 
 
-def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_k: int = 50) -> list[str]:
+def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_k: int = 50) -> list[tuple[str, float]]:
     """
     Stage 1 후보 생성 — 2026-10-07 C1 변경.
 
@@ -81,7 +108,7 @@ def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_
     real_pool(실공고) 매칭과 같은 방식. "런타임 GraphSAGE message passing" 아님 — offline GNN 스킬 임베딩 + online vector.
     """
     s2i = store.node_id_map.get("skill", {})
-    u = skill_mean(unit_rows(store.skill_embeddings), s2i, user_skills)
+    u = skill_mean(_hyb_unit(store), s2i, user_skills)
     if u is None:
         return []
     ids, mat = _job_skill_index(store, neo4j)
@@ -90,7 +117,37 @@ def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_
     sims = mat @ u
     # 동점은 job_id 오름차순 (평가 _rank 와 같은 규칙)
     order = sorted(range(len(ids)), key=lambda i: (-sims[i], ids[i]))[:top_k]
-    return [ids[i] for i in order]
+    return [(ids[i], float(sims[i])) for i in order]
+
+
+def _minmax(x: np.ndarray) -> np.ndarray:
+    lo, hi = float(x.min()), float(x.max())
+    return (x - lo) / (hi - lo) if hi > lo else np.zeros_like(x)
+
+
+def _role_direction_rerank(user_skills: list[str], cands: list[tuple[str, float]], neo4j) -> dict[str, tuple[float, float]]:
+    """
+    2026-10-22 RD(직무 방향성) 재정렬 — 평가 S2 HYB_sm+RD 와 같은 식 (scripts/eval_kr_sets.py with_rd).
+      p(r|q) = mean_{s∈q} share(r, s)   ← Neo4j (Role)-[:NEEDS {relation:'used'}]->(Skill), 국내 base 공고로 집계
+      공고 적합도 = max_{r ∈ 공고 직무} p(r|q)   (직무 라벨 없는 공고 = 0 — v3 공고가 여기에 해당)
+      최종 = 0.5·minmax(cosine) + 0.5·minmax(적합도)   (후보 50개 안에서)
+    반환: job_id → (최종 점수, 적합도)
+    [한계] 직무 라벨은 국내 공고에만 있어서, 같은 cosine 이면 국내 공고가 위로 온다.
+    """
+    ids = [j for j, _ in cands]
+    rows = neo4j.run(
+        """
+        MATCH (r:Role)-[e:NEEDS {relation: 'used'}]->(s:Skill) WHERE s.name IN $skills
+        WITH r, sum(e.share) / $n AS p
+        MATCH (j:Job)-[:HAS_ROLE]->(r) WHERE j.job_id IN $ids
+        RETURN j.job_id AS job_id, max(p) AS fit
+        """,
+        skills=user_skills, n=float(len(user_skills)), ids=ids,
+    )
+    fit_of = {r["job_id"]: float(r["fit"]) for r in rows}
+    fit = np.array([fit_of.get(j, 0.0) for j in ids])
+    final = 0.5 * _minmax(np.array([s for _, s in cands])) + 0.5 * _minmax(fit)
+    return {j: (float(f), float(a)) for j, f, a in zip(ids, final, fit)}
 
 
 def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list[dict]:
@@ -164,17 +221,19 @@ def match_jobs(
         사용자 = 보유 스킬 임베딩 mean-pool, 공고 = 그 공고 스킬 임베딩 mean-pool → cosine Top-50 (_skillmean_candidates).
         (변경 전: 공고 = GNN job 임베딩. 질의와 공간이 어긋나 후보 품질이 낮았음 — 평가 V4 vs V4_skillmean_rr)
         runtime GraphSAGE forward 는 호출하지 않음 (offline GNN + online vector search).
-    Stage 2 (precision, Jaccard rerank):
-        Top-50 후보를 보유 스킬과 직접 overlap(Jaccard)으로 재정렬.
-        2-stage candidate generation & ranking 표준 패턴.
+        2026-10-22: 스킬 벡터 = SBERT·GNN 혼합(HYB), 국내 base + v3 합친 그래프(G_v3+W)로 학습한 S2 모델.
+    Stage 2 (precision, 직무 방향성 RD 재정렬 — 2026-10-22, 이전: Jaccard):
+        Top-50 후보를 0.5·cosine + 0.5·직무 적합도(Neo4j Role-NEEDS)로 재정렬 (_role_direction_rerank).
+        근거: 국내 test 836건, 상위 10개 중 직무가 완전히 다른 공고 .260(이전 서비스) → .166
+        (paper/KR_SETS_RESULTS_20261022.md H4, seed 3/3 유의). 응답의 jaccard 는 표시용으로만 남김.
 
     [학습/서빙 objective mismatch — A3-3, A3-4 한계]
       학습: BCE link prediction (REQUIRES edge).
-      서빙: cosine retrieval + Jaccard.
+      서빙: cosine retrieval + 직무 방향성(RD) 재정렬.
       두 objective 가 정확히 정렬되는지는 학습 후 ablation 필요 (B2-4, B2-5).
 
     [동작 분기]
-    - 스킬 ≥ cold_start_min_skills: 스킬 mean-pool cosine Top-50 → Jaccard 재랭킹 Top-K
+    - 스킬 ≥ cold_start_min_skills: 스킬 mean-pool cosine Top-50 → RD 재랭킹 Top-K
     - 그 외: Cold Start 폴백 (REQUIRES overlap count Cypher — GDS 미사용)
     """
     normalizer = get_normalizer()
@@ -191,8 +250,8 @@ def match_jobs(
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical}
 
     # Explore — 2026-10-07: 후보를 공고 스킬 mean-pool 로 생성 (C1 변경, _skillmean_candidates 참고)
-    top50_job_ids = _skillmean_candidates(canonical, store, neo4j, top_k=50)
-    if not top50_job_ids:
+    cands = _skillmean_candidates(canonical, store, neo4j, top_k=50)
+    if not cands:
         jobs = _cold_start_fallback(canonical, neo4j, req.top_k)
         _enrich_job_match_fields(jobs, user_set)
         jobs.sort(key=lambda x: x["jaccard"], reverse=True)
@@ -207,17 +266,16 @@ def match_jobs(
                j.category AS category, j.company AS company,
                j.salary_range AS salary_range, job_skills
         """,
-        job_ids=top50_job_ids,
+        job_ids=[j for j, _ in cands],
     )
     jobs_data = [dict(r) for r in result]
-
-    # Jaccard 재랭킹 (Exploit)
     _enrich_job_match_fields(jobs_data, user_set)
 
-    # v0.2: 동점은 후보 순위 → job_id 로 결정 (평가 _rank 와 같은 규칙. 기존엔 Cypher 반환 순서에 좌우)
-    # [평가와의 차이] 평가 retrieve_v4_skillmean_rr 은 동점을 job_id 로만 정렬 — Jaccard 동점일 때 순서가 다를 수 있음 (기존 V4 와 같은 차이)
-    gnn_rank = {jid: r for r, jid in enumerate(top50_job_ids)}
-    jobs_data.sort(key=lambda x: (-x["jaccard"], gnn_rank.get(x["job_id"], 10**9), x["job_id"]))
+    # RD 재랭킹 (Exploit). 동점은 job_id 오름차순 (평가 rank 와 같은 규칙)
+    rd = _role_direction_rerank(canonical, cands, neo4j)
+    for j in jobs_data:
+        j["score"], j["role_fit"] = rd.get(j["job_id"], (0.0, 0.0))
+    jobs_data.sort(key=lambda x: (-x["score"], x["job_id"]))
 
     category_note = None
     if req.category:
@@ -235,7 +293,7 @@ def match_jobs(
     return {
         "jobs": jobs_data[:req.top_k],
         "mode": "gnn",
-        "retrieval": "skill_mean",   # 2026-10-07: 후보 = GNN 스킬 임베딩 mean-pool (공고 GNN 임베딩 아님)
+        "retrieval": "hyb_skill_mean+role_direction",   # 2026-10-22: HYB 스킬 mean-pool 후보 → 직무 방향성 재정렬
         "matched_skills": canonical,
         "category_note": category_note,
         "trained": trained_flag,

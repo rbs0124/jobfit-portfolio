@@ -107,3 +107,19 @@ data/cache/
 # 병합 데이터 (jobs_phase1.pkl ~130MB, GitHub 100MB 제한) → v3는 GitHub Release로 배포
 data/processed_merged*/
 graphify-out/cache/
+
+# ─ 국내 수집 공고 데이터: 재배포 금지 (논문에는 집계 수치만) ─────────────────
+crawl_data/
+scripts/collect_kr.py
+# 국내 공고 파생 데이터·모델 (공고 세트, 전처리 산출물, 라벨 검수, 학습 모델 ~1.5GB)
+data/sets/
+data/validation/
+data/processed_kr*/
+data/models_kr/
+
+# ─ 논문 (hwp/docx/pdf 원고, 리뷰 메모, 본문 추출) ─────────────────────────────
+paper/
+_thesis_extract.txt
+
+# ─ graphify 산출물 (로컬 재생성 가능) ─────────────────────────────────────────
+graphify-out/
