@@ -5,6 +5,8 @@
 import csv, itertools, math, sys
 
 KEY = "data/validation/wrong_label_key.csv"
+AUTO_WRONG_RATE = 0.164  # 표본 모집단(S2HYB_sm[v3W]+RD, seed 42, 8,360건)의 자동 오답 비율 = 층 가중치
+sys.stdout.reconfigure(encoding="utf-8")
 
 
 def labels(path):
@@ -35,6 +37,12 @@ def vs_auto(name, h, auto):
     print(f"- 일치율 {po:.3f}, Cohen's κ {k:.3f}")
     print(f"- 자동 오답 중 사람도 틀림: {wilson(n[1, 1], n[1, 1] + n[1, 0])}")
     print(f"- 자동 정답 중 사람도 관련: {wilson(n[0, 0], n[0, 0] + n[0, 1])}")
+    # 층 가중 사람 기준 오답률 (정규 근사 95% CI)
+    n1, n0 = n[1, 1] + n[1, 0], n[0, 1] + n[0, 0]
+    p1, p0, w = n[1, 1] / n1, n[0, 1] / n0, AUTO_WRONG_RATE
+    est = w * p1 + (1 - w) * p0
+    se = math.sqrt(w * w * p1 * (1 - p1) / n1 + (1 - w) ** 2 * p0 * (1 - p0) / n0)
+    print(f"- 사람 기준 오답률 추정(층 가중): {est:.3f} (95% CI {est - 1.96 * se:.3f}–{est + 1.96 * se:.3f}), 자동 {w:.3f}")
 
 
 if __name__ == "__main__":
@@ -48,5 +56,9 @@ if __name__ == "__main__":
             po, k, n = kappa(a, b)
             print(f"- {p} vs {q}: 일치율 {po:.3f}, κ {k:.3f} ({n}건)")
         votes = {i: [h[i] for h in H.values() if i in h] for i in auto}
-        maj = {i: int(sum(v) * 2 > len(v)) for i, v in votes.items() if v and sum(v) * 2 != len(v)}
-        vs_auto(f"다수결 (동률 {sum(1 for v in votes.values() if v and sum(v) * 2 == len(v))}건 제외)", maj, auto)
+        votes = {i: v for i, v in votes.items() if len(v) == len(H)}
+        vs_auto("모두 틀림 (엄격: 전원이 1일 때만 틀림)", {i: int(all(v)) for i, v in votes.items()}, auto)
+        vs_auto("한 명 이상 틀림 (관대: 한 명이라도 1이면 틀림)", {i: int(any(v)) for i, v in votes.items()}, auto)
+        if len(H) > 2:
+            maj = {i: int(sum(v) * 2 > len(v)) for i, v in votes.items() if sum(v) * 2 != len(v)}
+            vs_auto("다수결 (동률 제외)", maj, auto)

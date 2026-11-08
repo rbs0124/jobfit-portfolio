@@ -120,6 +120,8 @@ data/models_kr/
 # ─ 논문 (hwp/docx/pdf 원고, 리뷰 메모, 본문 추출) ─────────────────────────────
 paper/
 _thesis_extract.txt
+docs/CAPSTONE_MIDTERM_REPORT_20261106.md
+ppt_build/JobFit_성능평가_발표*.pptx
 
 # ─ graphify 산출물 (로컬 재생성 가능) ─────────────────────────────────────────
 graphify-out/
