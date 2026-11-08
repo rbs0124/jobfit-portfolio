@@ -1,5 +1,5 @@
 """
-기능 3: AI 커리어 로드맵 (비동기)
+기능 3: 커리어 로드맵 (비동기)
 - POST /roadmap/start        : 로드맵 생성 시작 → job_id 반환
 - GET  /roadmap/status/{job_id} : 폴링 → status / result
 """
@@ -186,16 +186,19 @@ def _generate_explanation(
         client = g.Client(api_key=api_key)
         return client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), contents=prompt).text.strip()
 
+    # `with` 블록은 빠져나갈 때 shutdown(wait=True)로 호출 완료까지 기다려 타임아웃이 무력화됨
+    # → 직접 만들고 wait=False로 닫아, 15초가 지나면 응답을 버리고 fallback으로 진행
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            future = ex.submit(_call)
-            return future.result(timeout=15)
+        return ex.submit(_call).result(timeout=15)
     except concurrent.futures.TimeoutError:
         logger.warning("Gemini 타임아웃 (15s) — fallback 사용")
         return _fallback_explanation(ordered_skills, user_skills, steps)
     except Exception as e:
         logger.warning(f"Gemini 설명 생성 실패 (fallback 사용): {type(e).__name__}")
         return _fallback_explanation(ordered_skills, user_skills, steps)
+    finally:
+        ex.shutdown(wait=False)
 
 
 def _fallback_explanation(ordered_skills: list[str], user_skills: list[str], steps: list[dict]) -> str:
@@ -243,7 +246,7 @@ def start_roadmap(
     background_tasks: BackgroundTasks,
 ):
     # C10 수정: async def → def. 본문에서 동기 SkillNormalizer 호출.
-    """기능 3: AI 커리어 로드맵 생성 시작. job_id를 반환하고 비동기 처리."""
+    """기능 3: 커리어 로드맵 생성 시작. job_id를 반환하고 비동기 처리."""
     normalizer = _get_normalizer()
     canonical = normalizer.normalize_skill_list(req.skills)
 

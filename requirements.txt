@@ -26,7 +26,7 @@ python-dotenv>=1.0.1
 
 # Database
 psycopg2-binary>=2.9.9
-sqlalchemy>=2.0.30
+sqlalchemy>=2.0.30,<2.1  # 2.1부터 postgresql:// 기본 드라이버가 psycopg(v3)로 바뀜, 여기선 psycopg2 사용
 alembic>=1.13.0
 
 # LLM (google.genai.Client — roadmap / prerequisite / skill_extractor fallback)
