@@ -122,6 +122,7 @@ paper/
 _thesis_extract.txt
 docs/CAPSTONE_MIDTERM_REPORT_20261106.md
 ppt_build/JobFit_성능평가_발표*.pptx
+board_build/
 
 # ─ graphify 산출물 (로컬 재생성 가능) ─────────────────────────────────────────
 graphify-out/
