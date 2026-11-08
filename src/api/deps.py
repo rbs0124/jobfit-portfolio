@@ -114,8 +114,8 @@ class ModelStore:
         # ModelMeta — 산출물 차원/버전/trained 여부
         self.meta: Optional[ModelMeta] = None
         self.meta_issues: list[str] = []
-        # 2026-10-07: /jobs/match 후보용 (공고 job_id 목록, 공고 스킬 mean-pool 행렬) — jobs._job_skill_index 가 첫 요청 때 채움
-        self.job_skill_index: Optional[tuple[list, np.ndarray]] = None
+        # 2026-10-07: /jobs/match 후보용 (공고 job_id 목록, 공고 스킬 mean-pool 행렬, 공고 직군 배열) — jobs._job_skill_index 가 첫 요청 때 채움
+        self.job_skill_index: Optional[tuple[list, np.ndarray, np.ndarray]] = None
 
     def load(self):
         self.job_skill_index = None  # 모델이 바뀌면 스킬 임베딩도 바뀜 → 재계산

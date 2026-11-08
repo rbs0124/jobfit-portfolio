@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from src.api.deps import get_skill_normalizer, neo4j_session  # L2: 공유 캐시
+from src.api.routers.jobs import SERVICE_JOB_SOURCE  # 2026-11-07: 국내 수집 공고만 분석·노출
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/company", tags=["company"])
@@ -29,25 +30,27 @@ def list_companies(
     if q:
         result = neo4j.run(
             """
-            MATCH (c:Company)
+            MATCH (c:Company)-[:HIRES]->(:Job {source: $src})
             WHERE toLower(c.name) CONTAINS toLower($q)
+            WITH DISTINCT c
             RETURN c.name AS name,
-                   COUNT { (c)-[:HIRES]->(:Job) } AS job_count
-            ORDER BY job_count DESC
+                   COUNT { (c)-[:HIRES]->(:Job {source: $src}) } AS job_count
+            ORDER BY job_count DESC, name
             LIMIT $limit
             """,
-            q=q, limit=limit,
+            q=q, limit=limit, src=SERVICE_JOB_SOURCE,
         )
     else:
         result = neo4j.run(
             """
-            MATCH (c:Company)
+            MATCH (c:Company)-[:HIRES]->(:Job {source: $src})
+            WITH DISTINCT c
             RETURN c.name AS name,
-                   COUNT { (c)-[:HIRES]->(:Job) } AS job_count
-            ORDER BY job_count DESC
+                   COUNT { (c)-[:HIRES]->(:Job {source: $src}) } AS job_count
+            ORDER BY job_count DESC, name
             LIMIT $limit
             """,
-            limit=limit,
+            limit=limit, src=SERVICE_JOB_SOURCE,
         )
     companies = [dict(r) for r in result]
     return {"companies": companies}
@@ -61,14 +64,14 @@ def company_jobs(
 ):
     """특정 기업의 공고 목록 + 필요 스킬."""
     query = """
-        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[:REQUIRES|PREFERS]->(s:Skill)
+        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job {source: $src})-[:REQUIRES|PREFERS]->(s:Skill)
         WITH j, collect(s.name) AS skills
         WHERE $cat IS NULL OR j.category = $cat
         RETURN j.job_id AS job_id, j.title AS title,
                j.category AS category, skills
         ORDER BY j.title
     """
-    result = neo4j.run(query, name=company_name, cat=category)
+    result = neo4j.run(query, name=company_name, cat=category, src=SERVICE_JOB_SOURCE)
     jobs = [dict(r) for r in result]
     if not jobs:
         raise HTTPException(status_code=404, detail=f"'{company_name}' 기업을 찾을 수 없거나 공고가 없습니다")
@@ -103,13 +106,13 @@ def analyze_company(
     # 기업 요구 스킬 집계 (중요도 가중)
     result = neo4j.run(
         """
-        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job)-[r:REQUIRES|PREFERS]->(s:Skill)
+        MATCH (c:Company {name: $name})-[:HIRES]->(j:Job {source: $src})-[r:REQUIRES|PREFERS]->(s:Skill)
         RETURN s.name AS skill,
                s.importance_score AS importance,
-               count(j) AS job_count
+               count(DISTINCT j) AS job_count
         ORDER BY job_count DESC, importance DESC
         """,
-        name=req.company_name,
+        name=req.company_name, src=SERVICE_JOB_SOURCE,
     )
     rows = [dict(r) for r in result]
     if not rows:

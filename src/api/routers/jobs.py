@@ -30,6 +30,10 @@ from src.common.skill_vectors import skill_mean, unit_rows
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
+# 2026-11-07: /jobs/match 노출 후보는 직접 수집한 국내 공고만 (평가 후보 base 1,913건과 같은 집합).
+# 해외 v3 공고는 스킬 임베딩 학습 그래프에만 쓰이고 추천 결과에는 나오지 않는다.
+SERVICE_JOB_SOURCE = "wanted"
+
 
 def _idf(total_jobs: int, doc_freq: int) -> float:
     """
@@ -74,7 +78,7 @@ def _hyb_unit(store: ModelStore) -> np.ndarray:
 _HYB_CACHE: dict[int, np.ndarray] = {}
 
 
-def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray]:
+def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray, np.ndarray]:
     """그래프 전체 공고의 '스킬 임베딩 mean-pool' 행렬 (첫 요청 때 1회 계산 후 store 에 캐시).
     서빙용 skill_embeddings 사용 (평가는 train-only — C4).
     2026-10-22: 공고 스킬은 REQUIRES 만 (평가와 같음 — 우대 스킬은 정답·검색 집합에서 제외), 스킬 벡터는 HYB.
@@ -83,21 +87,29 @@ def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray]:
         unit = _hyb_unit(store)
         s2i = store.node_id_map.get("skill", {})
         rows = neo4j.run(
-            "MATCH (j:Job)-[:REQUIRES]->(s:Skill) "
-            "RETURN j.job_id AS job_id, collect(DISTINCT s.name) AS skills ORDER BY job_id"
+            "MATCH (j:Job {source: $src})-[:REQUIRES]->(s:Skill) "
+            "RETURN j.job_id AS job_id, j.category AS category, collect(DISTINCT s.name) AS skills ORDER BY job_id",
+            src=SERVICE_JOB_SOURCE,
         )
-        ids, vecs = [], []
+        ids, vecs, cats = [], [], []
         for r in rows:
             v = skill_mean(unit, s2i, r["skills"])
             if v is not None:
                 ids.append(r["job_id"])
                 vecs.append(v)
-        store.job_skill_index = (ids, np.stack(vecs) if vecs else np.empty((0, unit.shape[1])))
+                cats.append(r["category"] or "")
+        store.job_skill_index = (
+            ids,
+            np.stack(vecs) if vecs else np.empty((0, unit.shape[1])),
+            np.array(cats, dtype=object),
+        )
         logger.info(f"공고 스킬 mean-pool 인덱스 생성: {len(ids)}건")
     return store.job_skill_index
 
 
-def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_k: int = 50) -> list[tuple[str, float]]:
+def _skillmean_candidates(
+    user_skills: list[str], store: ModelStore, neo4j, top_k: int = 50, category: str | None = None
+) -> list[tuple[str, float]]:
     """
     Stage 1 후보 생성 — 2026-10-07 C1 변경.
 
@@ -111,12 +123,15 @@ def _skillmean_candidates(user_skills: list[str], store: ModelStore, neo4j, top_
     u = skill_mean(_hyb_unit(store), s2i, user_skills)
     if u is None:
         return []
-    ids, mat = _job_skill_index(store, neo4j)
+    ids, mat, cats = _job_skill_index(store, neo4j)
     if not ids:
         return []
     sims = mat @ u
+    # 2026-11-07: 직군을 고르면 Top-K 를 뽑기 '전에' 그 직군 공고로 좁힘
+    # (이전: 전체 Top-50 뒤에 거르기 → 내 스킬과 먼 직군은 결과가 0~3개)
+    pool = range(len(ids)) if not category else np.flatnonzero(cats == category).tolist()
     # 동점은 job_id 오름차순 (평가 _rank 와 같은 규칙)
-    order = sorted(range(len(ids)), key=lambda i: (-sims[i], ids[i]))[:top_k]
+    order = sorted(pool, key=lambda i: (-sims[i], ids[i]))[:top_k]
     return [(ids[i], float(sims[i])) for i in order]
 
 
@@ -129,10 +144,10 @@ def _role_direction_rerank(user_skills: list[str], cands: list[tuple[str, float]
     """
     2026-10-22 RD(직무 방향성) 재정렬 — 평가 S2 HYB_sm+RD 와 같은 식 (scripts/eval_kr_sets.py with_rd).
       p(r|q) = mean_{s∈q} share(r, s)   ← Neo4j (Role)-[:NEEDS {relation:'used'}]->(Skill), 국내 base 공고로 집계
-      공고 적합도 = max_{r ∈ 공고 직무} p(r|q)   (직무 라벨 없는 공고 = 0 — v3 공고가 여기에 해당)
+      공고 적합도 = max_{r ∈ 공고 직무} p(r|q)   (직무 라벨 없는 공고 = 0)
       최종 = 0.5·minmax(cosine) + 0.5·minmax(적합도)   (후보 50개 안에서)
     반환: job_id → (최종 점수, 적합도)
-    [한계] 직무 라벨은 국내 공고에만 있어서, 같은 cosine 이면 국내 공고가 위로 온다.
+    2026-11-07부터 후보는 국내 공고(SERVICE_JOB_SOURCE)뿐이며, base 1,913건 중 3건만 직무 라벨이 없다(적합도 0).
     """
     ids = [j for j, _ in cands]
     rows = neo4j.run(
@@ -150,7 +165,7 @@ def _role_direction_rerank(user_skills: list[str], cands: list[tuple[str, float]
     return {j: (float(f), float(a)) for j, f, a in zip(ids, final, fit)}
 
 
-def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list[dict]:
+def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10, category: str | None = None) -> list[dict]:
     """
     Cold-start 폴백 (스킬 < cold_start_min_skills 또는 학습 어휘 매칭 실패).
 
@@ -159,8 +174,8 @@ def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list
     """
     result = neo4j.run(
         """
-        MATCH (j:Job)-[:REQUIRES|PREFERS]->(hit:Skill)
-        WHERE hit.name IN $skills
+        MATCH (j:Job {source: $src})-[:REQUIRES|PREFERS]->(hit:Skill)
+        WHERE hit.name IN $skills AND ($cat IS NULL OR j.category = $cat)
         WITH j, count(DISTINCT hit) AS overlap
         ORDER BY overlap DESC, j.job_id
         LIMIT $k
@@ -170,7 +185,7 @@ def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10) -> list
                j.category AS category, j.company AS company,
                job_skills
         """,
-        skills=user_skills, k=top_k,
+        skills=user_skills, k=top_k, src=SERVICE_JOB_SOURCE, cat=category,
     )
     return [dict(r) for r in result]
 
@@ -240,22 +255,25 @@ def match_jobs(
     canonical = normalizer.normalize_skill_list(req.skills)
 
     user_set = set(canonical)
+    cat = validate_job_category(req.category) if req.category else None
+    # 2026-11-07: 직군 필터 결과가 비면 전체로 바꾸지 않고 빈 결과 + 안내 (이전 E14 방식은 화면에서 안내가 안 보여 직군이 무시된 것처럼 보였음)
+    empty_note = f"'{cat}' 직군 공고 중 입력한 스킬과 겹치는 공고가 없습니다." if cat else None
+
+    def cold_start_response():
+        jobs = _cold_start_fallback(canonical, neo4j, req.top_k, cat)
+        _enrich_job_match_fields(jobs, user_set)
+        jobs.sort(key=lambda x: x["jaccard"], reverse=True)
+        return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical,
+                "category_note": None if jobs else empty_note}
 
     cold_min = get_cold_start_min_skills()
     if len(canonical) < cold_min or not store.ready:
-        # Cold Start 폴백
-        jobs = _cold_start_fallback(canonical, neo4j, req.top_k)
-        _enrich_job_match_fields(jobs, user_set)
-        jobs.sort(key=lambda x: x["jaccard"], reverse=True)
-        return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical}
+        return cold_start_response()
 
-    # Explore — 2026-10-07: 후보를 공고 스킬 mean-pool 로 생성 (C1 변경, _skillmean_candidates 참고)
-    cands = _skillmean_candidates(canonical, store, neo4j, top_k=50)
+    # Explore — 2026-10-07: 후보를 공고 스킬 mean-pool 로 생성 (C1 변경). 직군은 후보를 뽑기 전에 적용
+    cands = _skillmean_candidates(canonical, store, neo4j, top_k=50, category=cat)
     if not cands:
-        jobs = _cold_start_fallback(canonical, neo4j, req.top_k)
-        _enrich_job_match_fields(jobs, user_set)
-        jobs.sort(key=lambda x: x["jaccard"], reverse=True)
-        return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical}
+        return cold_start_response()
 
     result = neo4j.run(
         """
@@ -277,16 +295,7 @@ def match_jobs(
         j["score"], j["role_fit"] = rd.get(j["job_id"], (0.0, 0.0))
     jobs_data.sort(key=lambda x: (-x["score"], x["job_id"]))
 
-    category_note = None
-    if req.category:
-        cat = validate_job_category(req.category)
-        filtered = [j for j in jobs_data if j.get("category") == cat]
-        if filtered:
-            jobs_data = filtered
-        else:
-            # E14: silent fallback 제거 — 필터 결과 없음을 명시적으로 응답
-            category_note = f"카테고리 '{cat}' 결과 없음 — 전체 카테고리로 반환"
-            logger.info(f"카테고리 필터 '{cat}': GNN Top-50에 해당 카테고리 없음 → 전체 반환")
+    category_note = None if jobs_data else empty_note
 
     # C12: trained=False (mock 임베딩) 시 클라이언트에 명시
     trained_flag = (store.meta.trained if store.meta else None)
