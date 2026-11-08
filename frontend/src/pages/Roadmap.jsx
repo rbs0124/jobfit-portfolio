@@ -59,7 +59,7 @@ export default function Roadmap() {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white mb-1">AI 커리어 로드맵</h1>
+        <h1 className="text-2xl font-bold text-white mb-1">커리어 로드맵</h1>
         <p className="text-gray-400 text-sm">Gap 스킬 위상 정렬 + Gemini 설명</p>
       </div>
 

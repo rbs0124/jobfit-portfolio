@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="JobFit API",
     version="0.1.0",
-    description="스킬 기반 채용 공고 매칭 · Gap Analysis · AI 커리어 로드맵",
+    description="스킬 기반 채용 공고 매칭 · Gap Analysis · 커리어 로드맵",
     lifespan=lifespan,
 )
 

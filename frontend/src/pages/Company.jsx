@@ -1,163 +1,227 @@
-import { useState } from 'react'
-import { Building2, Search, Loader } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Search, Loader, AlertCircle } from 'lucide-react'
 import api from '../api'
+import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
+import { formatApiError } from '../utils/apiError'
+
+const RING = 2 * Math.PI * 54
 
 export default function Company() {
-  const [skills, setSkills] = useState([])
+  const { user } = useAuth()
+  const [skills, setSkills] = useState(() => (Array.isArray(user?.skills) ? [...user.skills] : []))
   const [query, setQuery] = useState('')
-  const [companies, setCompanies] = useState([])
+  const [companies, setCompanies] = useState(null)
   const [selected, setSelected] = useState(null)
   const [result, setResult] = useState(null)
-  const [taskId, setTaskId] = useState(null)
   const [roadmap, setRoadmap] = useState(null)
-  const [loading, setLoading] = useState(false)
+  const [roadmapState, setRoadmapState] = useState('idle') // idle | loading | done | error
+  const [error, setError] = useState('')
+  const timerRef = useRef(null)
 
-  const searchCompanies = async () => {
+  const searchCompanies = async (e) => {
+    e?.preventDefault()
+    setError('')
     try {
       const { data } = await api.get('/company/list', { params: { q: query, limit: 20 } })
-      setCompanies(data.companies)
-    } catch {}
-  }
-
-  const analyze = async (company) => {
-    setSelected(company)
-    setLoading(true)
-    setResult(null)
-    setRoadmap(null)
-    try {
-      const { data } = await api.post('/company/analyze', {
-        skills,
-        company_name: company.name,
-      })
-      setResult(data)
-      setTaskId(data.roadmap_task_id)
-      pollRoadmap(data.roadmap_task_id)
-    } catch {
-      setLoading(false)
+      setCompanies(data.companies || [])
+    } catch (err) {
+      setError(formatApiError(err))
     }
   }
 
   const pollRoadmap = (id) => {
+    clearInterval(timerRef.current)
     let attempts = 0
-    const maxAttempts = 40
-    const timer = setInterval(async () => {
+    timerRef.current = setInterval(async () => {
       attempts += 1
       try {
         const { data } = await api.get(`/roadmap/status/${id}`)
         if (data.status === 'done') {
           setRoadmap(data.result)
-          setLoading(false)
-          clearInterval(timer)
-        } else if (data.status === 'error') {
-          setLoading(false)
-          clearInterval(timer)
-        } else if (attempts >= maxAttempts) {
-          setLoading(false)
-          clearInterval(timer)
+          setRoadmapState('done')
+          clearInterval(timerRef.current)
+        } else if (data.status === 'error' || attempts >= 40) {
+          setRoadmapState('error')
+          clearInterval(timerRef.current)
         }
       } catch {
-        clearInterval(timer)
-        setLoading(false)
+        setRoadmapState('error')
+        clearInterval(timerRef.current)
       }
     }, 1500)
   }
 
+  const analyze = async (company) => {
+    if (!skills.length) {
+      setError('비교할 보유 스킬을 먼저 입력하세요.')
+      return
+    }
+    setSelected(company)
+    setResult(null)
+    setRoadmap(null)
+    setError('')
+    setRoadmapState('loading')
+    try {
+      const { data } = await api.post('/company/analyze', { skills, company_name: company.name })
+      setResult(data)
+      pollRoadmap(data.roadmap_task_id)
+    } catch (err) {
+      setError(formatApiError(err))
+      setRoadmapState('idle')
+    }
+  }
+
+  const owned = result ? (result.company_skills || []).filter((s) => (result.user_skills || []).includes(s)).length : 0
+  const total = result?.company_skills?.length ?? 0
+  const missing = (result?.missing_skills || []).slice(0, 10)
+  const maxJobs = Math.max(1, ...missing.map((m) => m.job_count || 0))
+  const coverage = Number(result?.coverage ?? 0)
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white mb-1">희망 기업 분석</h1>
-        <p className="text-gray-400 text-sm">기업 기준 Gap 분석 + 맞춤 로드맵</p>
-      </div>
+    <div className="mx-auto max-w-[1160px] space-y-7">
+      <header className="space-y-2">
+        <p className="eyebrow">기업 분석</p>
+        <h1 className="page-title">희망 기업 기준으로 준비도 확인</h1>
+        <p className="page-sub">기업의 공고 전체가 요구하는 스킬과 내 스킬을 비교하고, 맞춤 로드맵을 만듭니다.</p>
+      </header>
 
-      <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-4">
-        <SkillInput value={skills} onChange={setSkills} placeholder="보유 스킬 입력" />
-        <div className="flex gap-2">
-          <input
-            className="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
-            placeholder="기업명 검색"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && searchCompanies()}
-          />
-          <button
-            onClick={searchCompanies}
-            className="px-4 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500 transition-colors"
-          >
-            <Search size={15} />
-          </button>
+      <section aria-label="기업 검색" className="card space-y-5 p-6">
+        <form onSubmit={searchCompanies} className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[260px] flex-1">
+            <label htmlFor="company-q" className="label">기업명</label>
+            <div className="field flex h-12 items-center gap-2.5 focus-within:border-brand">
+              <Search size={18} className="text-muted" aria-hidden="true" />
+              <input
+                id="company-q"
+                type="search"
+                className="h-full min-w-0 flex-1 bg-transparent text-[15px] focus:outline-none"
+                placeholder="기업명 일부 입력 (비워 두면 공고가 많은 순)"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </div>
+          <button type="submit" className="btn-primary h-12">검색</button>
+        </form>
+        <div>
+          <label htmlFor="company-skills" className="label">
+            비교할 내 스킬 <span className="font-normal text-muted">· 마이페이지 프로필에서 불러옴</span>
+          </label>
+          <SkillInput id="company-skills" value={skills} onChange={setSkills} presetsEnabled={false} />
         </div>
-      </div>
+      </section>
 
-      {companies.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {companies.map((c) => (
-            <button
-              key={c.name}
-              onClick={() => analyze(c)}
-              className={`text-left p-3 rounded-xl border transition-colors ${
-                selected?.name === c.name
-                  ? 'border-indigo-500 bg-indigo-900/30'
-                  : 'border-gray-800 bg-gray-900 hover:border-gray-600'
-              }`}
-            >
-              <p className="text-white text-sm font-medium truncate">{c.name}</p>
-              <p className="text-gray-500 text-xs mt-0.5">공고 {c.job_count}개</p>
-            </button>
-          ))}
-        </div>
+      {error && (
+        <p role="alert" className="flex items-center gap-2 rounded-lg bg-miss-soft px-3 py-2 text-sm text-miss-text">
+          <AlertCircle size={15} aria-hidden="true" /> {error}
+        </p>
+      )}
+
+      {companies && (
+        <section aria-label="검색 결과">
+          <p className="mb-3 text-sm text-muted">검색 결과 {companies.length}곳</p>
+          {companies.length === 0 ? (
+            <p className="card p-6 text-sm text-muted">일치하는 기업이 없습니다.</p>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+              {companies.map((c) => {
+                const on = selected?.name === c.name
+                return (
+                  <button
+                    key={c.name}
+                    type="button"
+                    onClick={() => analyze(c)}
+                    aria-pressed={on}
+                    className={`flex flex-col items-start gap-1 rounded-xl border p-4 text-left transition-colors ${
+                      on ? 'border-2 border-brand bg-brand-tint' : 'border-line bg-surface hover:border-line-strong'
+                    }`}
+                  >
+                    <span className="w-full truncate text-[15px] font-bold">{c.name}</span>
+                    <span className="text-[13px] text-muted">공고 {c.job_count}개</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {result && (
-        <div className="space-y-4">
-          {/* 커버리지 */}
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-white font-semibold">{result.company}</p>
-              <span className="text-2xl font-bold text-indigo-400">{result.coverage}%</span>
-            </div>
-            <div className="w-full bg-gray-800 rounded-full h-2 mb-1">
-              <div
-                className="bg-indigo-600 h-2 rounded-full transition-all"
-                style={{ width: `${result.coverage}%` }}
-              />
-            </div>
-            <p className="text-xs text-gray-500">스킬 커버리지</p>
-          </div>
+        <>
+          <div className="flex flex-wrap items-start gap-6">
+            <section aria-label="스킬 커버리지" className="card flex flex-[1_1_320px] flex-col gap-5 p-7">
+              <div>
+                <p className="text-[13px] text-muted">
+                  {result.company}
+                  {selected?.job_count != null && ` · 공고 ${selected.job_count}개 기준`}
+                </p>
+                <h2 className="mt-1 text-xl font-bold">스킬 커버리지</h2>
+              </div>
+              <div className="flex items-center gap-6">
+                <svg width="132" height="132" viewBox="0 0 132 132" role="img" aria-label={`커버리지 ${coverage}%`}>
+                  <circle cx="66" cy="66" r="54" fill="none" stroke="#eef1f5" strokeWidth="14" />
+                  <circle
+                    cx="66" cy="66" r="54" fill="none" stroke="var(--color-brand)" strokeWidth="14" strokeLinecap="round"
+                    strokeDasharray={`${(RING * Math.min(coverage, 100)) / 100} ${RING}`}
+                    transform="rotate(-90 66 66)"
+                  />
+                  <text x="66" y="74" textAnchor="middle" fontSize="26" fontWeight="700" fill="var(--color-ink)">
+                    {Math.round(coverage)}%
+                  </text>
+                </svg>
+                <div className="space-y-2.5 text-sm">
+                  <p><span className="font-bold">{owned}개</span> <span className="text-muted">요구 스킬 보유</span></p>
+                  <p><span className="font-bold text-miss-text">{total - owned}개</span> <span className="text-muted">부족 (전체 {total}개 중)</span></p>
+                </div>
+              </div>
+              <p className="text-[13px] leading-relaxed text-muted">커버리지 = 이 기업 공고들이 요구하는 스킬 중 내가 가진 비율</p>
+            </section>
 
-          {/* 부족 스킬 */}
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
-            <p className="text-xs text-gray-400 mb-3 font-medium">부족한 스킬 Top 10</p>
-            <div className="space-y-1.5">
-              {result.missing_skills?.slice(0, 10).map((s) => (
-                <div key={s.skill} className="flex items-center justify-between">
-                  <span className="text-sm text-red-300">{s.skill}</span>
-                  <span className="text-xs text-gray-500">{s.job_count}개 공고 요구</span>
+            <section aria-label="부족한 스킬" className="card flex min-w-0 flex-[2_1_460px] flex-col gap-4 p-7">
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 className="text-xl font-bold">부족한 스킬 Top 10</h2>
+                <p className="text-[13px] text-muted">요구 공고 수</p>
+              </div>
+              {missing.length === 0 && <p className="text-sm text-muted">부족한 스킬이 없습니다.</p>}
+              {missing.map((m, i) => (
+                <div key={m.skill} className="flex items-center gap-3">
+                  <span className="w-5 flex-none text-[13px] font-bold text-muted">{i + 1}</span>
+                  <span className="w-28 flex-none truncate text-sm font-semibold">{m.skill}</span>
+                  <div className="bar-track h-3 flex-1 rounded">
+                    <div className="h-full rounded bg-miss" style={{ width: `${Math.round(((m.job_count || 0) / maxJobs) * 100)}%` }} />
+                  </div>
+                  <span className="w-12 flex-none text-right text-[13px] text-body">{m.job_count}개</span>
                 </div>
               ))}
-            </div>
+            </section>
           </div>
 
-          {/* 로드맵 */}
-          {loading && (
-            <div className="flex items-center gap-2 text-gray-400 text-sm">
-              <Loader size={14} className="animate-spin" /> 로드맵 생성 중...
+          <section aria-label="맞춤 로드맵" className="card space-y-5 p-7">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-bold">{result.company} 맞춤 로드맵</h2>
+              {roadmapState === 'loading' && (
+                <span className="chip chip-n h-7 text-xs"><Loader size={12} className="animate-spin" aria-hidden="true" />생성 중</span>
+              )}
+              {roadmapState === 'done' && <span className="chip h-7 bg-ok-soft text-xs text-ok">생성 완료</span>}
+              {roadmapState === 'error' && <span className="chip chip-miss h-7 text-xs">생성 실패</span>}
             </div>
-          )}
-          {roadmap && (
-            <div className="bg-indigo-950/50 border border-indigo-800 rounded-xl p-4">
-              <p className="text-xs text-indigo-400 mb-2 font-medium">AI 커리어 로드맵</p>
-              <p className="text-sm text-gray-200 leading-relaxed mb-3">{roadmap.explanation}</p>
-              <div className="flex flex-wrap gap-2">
-                {roadmap.steps?.slice(0, 8).map((s) => (
-                  <span key={s.step} className="text-xs bg-indigo-900/40 text-indigo-300 border border-indigo-700 rounded-full px-3 py-1">
-                    {s.step}. {s.skill}
-                  </span>
+            {roadmap?.explanation && (
+              <p className="whitespace-pre-wrap rounded-xl bg-brand-tint px-5 py-4 text-sm leading-7 text-[#24324f]">{roadmap.explanation}</p>
+            )}
+            {roadmap?.steps?.length > 0 && (
+              <ol className="flex flex-wrap gap-2.5">
+                {roadmap.steps.slice(0, 8).map((s) => (
+                  <li key={s.step} className="flex items-center gap-2.5 rounded-full border border-line-strong bg-surface py-2 pl-2 pr-4">
+                    <span className="flex h-[26px] w-[26px] items-center justify-center rounded-full bg-ink text-xs font-bold text-white">{s.step}</span>
+                    <span className="text-sm font-semibold">{s.skill}</span>
+                  </li>
                 ))}
-              </div>
-            </div>
-          )}
-        </div>
+              </ol>
+            )}
+            {roadmapState === 'loading' && !roadmap && <p className="text-sm text-muted">선행 관계를 따져 학습 순서를 만드는 중입니다.</p>}
+          </section>
+        </>
       )}
     </div>
   )

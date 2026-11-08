@@ -1,8 +1,31 @@
 @import "tailwindcss";
 
-/* Design tokens — 기획서(노션·리포트형) 톤, Tailwind v4 @theme */
+/* Design tokens — 라이트 리디자인(2026-11). 보유 = brand(파랑), 부족 = miss(주황) */
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans KR", ui-sans-serif, system-ui, sans-serif;
+
+  --color-canvas: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-ink: #14171c;
+  --color-body: #3d4350;
+  --color-muted: #5b6270;
+  --color-line: #e3e6eb;
+  --color-line-strong: #d5dae1;
+  --color-soft: #f1f3f6;
+
+  --color-brand: #2b59d9;
+  --color-brand-dark: #1e44b0;
+  --color-brand-soft: #eaf0fd;
+  --color-brand-tint: #f4f7fe;
+
+  --color-miss: #c26a12;
+  --color-miss-text: #9a4a06;
+  --color-miss-soft: #fdf0e3;
+  --color-miss-tint: #fdf6ee;
+
+  --color-ok: #17663a;
+  --color-ok-soft: #eaf7ef;
+  --color-danger: #a1361e;
 }
 
 @layer base {
@@ -11,26 +34,48 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
   body {
-    @apply font-sans bg-zinc-950 text-zinc-200;
+    @apply bg-canvas font-sans text-ink;
   }
 }
 
-@keyframes mentor-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line bg-surface;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+  .chip {
+    @apply inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] font-medium;
   }
-}
-
-@keyframes mentor-shimmer {
-  0% {
-    background-position: -200% 0;
+  .chip-me {
+    @apply bg-brand-soft text-brand-dark;
   }
-  100% {
-    background-position: 200% 0;
+  .chip-miss {
+    @apply bg-miss-soft text-miss-text;
+  }
+  .chip-n {
+    @apply bg-soft text-body;
+  }
+  .btn-primary {
+    @apply inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-brand px-5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .btn-secondary {
+    @apply inline-flex h-11 items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-surface px-5 text-sm font-semibold text-ink transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .field {
+    @apply h-11 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-muted focus:border-brand focus:outline-none;
+  }
+  .label {
+    @apply mb-2 block text-[13px] font-semibold text-body;
+  }
+  .eyebrow {
+    @apply text-xs font-bold tracking-[0.08em] text-muted;
+  }
+  .page-title {
+    @apply text-[28px] font-bold tracking-tight text-ink;
+  }
+  .page-sub {
+    @apply text-[15px] leading-relaxed text-muted;
+  }
+  .bar-track {
+    @apply h-2 overflow-hidden rounded-full bg-[#eef1f5];
   }
 }

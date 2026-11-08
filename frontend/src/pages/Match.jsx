@@ -1,226 +1,376 @@
 import { useState } from 'react'
-import { Search, Zap, ChevronDown, ChevronUp, AlertCircle } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Search, AlertCircle, Loader } from 'lucide-react'
 import api from '../api'
+import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
 import CategoryInput from '../components/CategoryInput'
 import GraphModal from '../components/GraphModal'
+import { formatApiError } from '../utils/apiError'
+
+const FIRST_PAGE = 5
+// 중요도는 원값(수천 단위), 우선순위는 0~1 → 크기에 맞춰 표시
+const fmt = (v) => {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return Math.abs(n) >= 100 ? Math.round(n).toLocaleString() : n.toFixed(2)
+}
 
 export default function Match() {
-  const [skills, setSkills] = useState([])
-  const [category, setCategory] = useState('')
+  const { user } = useAuth()
+  // 마이페이지 프로필 값으로 시작
+  const [skills, setSkills] = useState(() => (Array.isArray(user?.skills) ? [...user.skills] : []))
+  const [category, setCategory] = useState(user?.target_category || '')
   const [jobs, setJobs] = useState([])
   const [mode, setMode] = useState('')
-  const [warning, setWarning] = useState('')         // C11: trained=false (mock) 등 백엔드 경고
+  const [warning, setWarning] = useState('')
+  const [note, setNote] = useState('') // 직군 필터 결과가 없을 때 백엔드 안내 (category_note)
+  const [searched, setSearched] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [expanded, setExpanded] = useState(null)
-  const [gapJob, setGapJob] = useState(null)
-  const [gapResult, setGapResult] = useState(null)
-  const [whyJob, setWhyJob] = useState(null)
+  const [showAll, setShowAll] = useState(false)
+  const [selectedId, setSelectedId] = useState(null)
+  const [tab, setTab] = useState('why') // 'why' | 'gap'
+  // 공고별 응답 캐시 — 검색할 때마다 비움 (입력 스킬이 바뀌면 근거도 바뀜)
+  const [explain, setExplain] = useState({})
+  const [gap, setGap] = useState({})
+  const [graphOpen, setGraphOpen] = useState(false)
+
+  const loadDetail = async (jobId, which, querySkills = skills) => {
+    const [store, setStore, url] =
+      which === 'why' ? [explain, setExplain, '/explain/job'] : [gap, setGap, '/jobs/gap']
+    if (store[jobId]) return
+    setStore((prev) => ({ ...prev, [jobId]: 'loading' }))
+    try {
+      const { data } = await api.post(url, { job_id: jobId, skills: querySkills })
+      setStore((prev) => ({ ...prev, [jobId]: data }))
+    } catch {
+      setStore((prev) => ({ ...prev, [jobId]: 'error' }))
+    }
+  }
+
+  const select = (jobId, nextTab = tab, querySkills = skills) => {
+    setSelectedId(jobId)
+    setTab(nextTab)
+    loadDetail(jobId, nextTab, querySkills)
+  }
 
   const search = async () => {
     if (!skills.length) return
     setLoading(true)
     setError('')
     setJobs([])
+    setExplain({})
+    setGap({})
+    setSelectedId(null)
+    setShowAll(false)
+    setNote('')
     try {
-      const { data } = await api.post('/jobs/match', {
-        skills,
-        category: category || null,
-        top_k: 10,
-      })
-      setJobs(data.jobs)
+      const { data } = await api.post('/jobs/match', { skills, category: category || null, top_k: 10 })
+      setJobs(data.jobs || [])
       setMode(data.mode)
-      setWarning(data.warning || '')   // C11: mock 임베딩 경고 등 UI에 노출
+      setWarning(data.warning || '')
+      setNote(data.category_note || '')
+      setSearched(true)
+      if (data.jobs?.length) {
+        setSelectedId(data.jobs[0].job_id)
+        setTab('why')
+        // 새 스킬 기준으로 첫 공고 근거를 바로 불러옴 (캐시는 위에서 비웠음)
+        const first = data.jobs[0].job_id
+        setExplain({ [first]: 'loading' })
+        api
+          .post('/explain/job', { job_id: first, skills })
+          .then((r) => setExplain({ [first]: r.data }))
+          .catch(() => setExplain({ [first]: 'error' }))
+      }
     } catch (err) {
-      setError(err.response?.data?.detail || '검색 실패')
+      setError(formatApiError(err))
     } finally {
       setLoading(false)
     }
   }
 
-  const fetchGap = async (job) => {
-    if (gapJob?.job_id === job.job_id) {
-      setGapJob(null); setGapResult(null); return
-    }
-    setGapJob(job)
-    try {
-      const { data } = await api.post('/jobs/gap', { skills, job_id: job.job_id })
-      setGapResult(data)
-    } catch {
-      setGapResult(null)
-    }
-  }
+  const visible = showAll ? jobs : jobs.slice(0, FIRST_PAGE)
+  const selected = jobs.find((j) => j.job_id === selectedId)
+  const fromProfile = Array.isArray(user?.skills) && user.skills.length > 0
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="mx-auto max-w-[1160px] space-y-7">
+      <header className="space-y-2">
+        <p className="eyebrow">공고 매칭</p>
+        <h1 className="page-title">내 스킬에 맞는 공고</h1>
+        <p className="page-sub">
+          보유 스킬을 바탕으로 그래프 학습 모델이 공고를 추천합니다. 공고마다 추천 근거와 부족한 스킬을 확인할 수 있습니다.
+        </p>
+      </header>
+
+      <section aria-label="검색 조건" className="card space-y-5 p-6">
+        <div>
+          <label htmlFor="match-skills" className="label">
+            보유 스킬{' '}
+            {fromProfile && <span className="font-normal text-muted">· 마이페이지 프로필에서 불러옴</span>}
+          </label>
+          <SkillInput id="match-skills" value={skills} onChange={setSkills} />
+          {!fromProfile && (
+            <p className="mt-2 text-xs text-muted">
+              <Link to="/me" className="font-semibold text-brand hover:text-brand-dark">마이페이지</Link>에 스킬을 저장해 두면 다음부터 자동으로 채워집니다.
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-end gap-4">
+          <div className="min-w-[260px] flex-1">
+            <label htmlFor="match-category" className="label">
+              직군 <span className="font-normal text-muted">(선택)</span>
+            </label>
+            <CategoryInput id="match-category" value={category} onChange={setCategory} />
+          </div>
+          <button type="button" onClick={search} disabled={loading || !skills.length} className="btn-primary min-w-[140px]">
+            {loading ? <Loader size={16} className="animate-spin" aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
+            {loading ? '찾는 중…' : '공고 찾기'}
+          </button>
+        </div>
+      </section>
+
+      {error && (
+        <p role="alert" className="flex items-center gap-2 rounded-lg bg-miss-soft px-3 py-2 text-sm text-miss-text">
+          <AlertCircle size={15} aria-hidden="true" /> {error}
+        </p>
+      )}
+      {warning && (
+        <p className="flex items-center gap-2 rounded-lg bg-miss-soft px-3 py-2 text-xs text-miss-text">
+          <AlertCircle size={14} aria-hidden="true" /> {warning}
+        </p>
+      )}
+
+      {searched && !loading && jobs.length === 0 && !error && (
+        <div className="card p-8 text-center">
+          <p className="font-semibold">추천할 공고가 없습니다</p>
+          <p className="mt-1.5 text-sm text-muted">
+            {note || '입력한 스킬과 겹치는 공고가 없습니다.'} 다른 직군을 고르거나 스킬을 추가해 보세요.
+          </p>
+        </div>
+      )}
+
+      {jobs.length > 0 && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xl font-bold">추천 공고 {jobs.length}개</h2>
+              <span className="chip chip-n h-[26px] text-xs">
+                {mode === 'gnn' ? 'GraphSAGE 임베딩' : '스킬 겹침 검색 (Cold Start)'}
+              </span>
+            </div>
+            <p className="text-[13px] text-muted">매칭률 = 내 스킬과 공고 요구 스킬이 겹치는 정도 (0–100%)</p>
+          </div>
+
+          <div className="flex flex-wrap items-start gap-6">
+            <section aria-label="추천 공고 목록" className="flex min-w-0 flex-[1_1_520px] flex-col gap-3">
+              {visible.map((job) => (
+                <JobCard
+                  key={job.job_id}
+                  job={job}
+                  active={job.job_id === selectedId}
+                  onSelect={() => select(job.job_id)}
+                />
+              ))}
+              {jobs.length > FIRST_PAGE && (
+                <button type="button" onClick={() => setShowAll((v) => !v)} className="btn-secondary w-full">
+                  {showAll ? '접기' : `${jobs.length - FIRST_PAGE}개 더 보기`}
+                </button>
+              )}
+            </section>
+
+            {selected && (
+              <DetailPanel
+                job={selected}
+                skills={skills}
+                tab={tab}
+                onTab={(t) => select(selected.job_id, t)}
+                why={explain[selected.job_id]}
+                gap={gap[selected.job_id]}
+                onOpenGraph={() => setGraphOpen(true)}
+              />
+            )}
+          </div>
+        </>
+      )}
+
+      {graphOpen && selected && (
+        <GraphModal
+          jobId={selected.job_id}
+          skills={skills}
+          preloaded={typeof explain[selected.job_id] === 'object' ? explain[selected.job_id] : null}
+          onClose={() => setGraphOpen(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+function JobCard({ job, active, onSelect }) {
+  const pct = job.jaccard != null ? Math.round(Number(job.jaccard) * 100) : null
+  const reqTotal = job.job_skills?.length ?? 0
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={active}
+      className={`card w-full p-5 text-left transition-shadow ${
+        active ? 'border-2 border-brand shadow-[0_4px_16px_rgba(43,89,217,0.10)]' : 'hover:border-line-strong'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[13px] text-muted">{job.company}</p>
+          <h3 className="mt-1 truncate text-[17px] font-bold">{job.title}</h3>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <span className="chip chip-n h-[26px] text-xs">{job.category}</span>
+            {reqTotal > 0 && (
+              <span className="text-[13px] text-muted">
+                요구 스킬 {reqTotal}개 중 {job.match_count ?? 0}개 보유
+              </span>
+            )}
+          </div>
+        </div>
+        {pct != null && (
+          <div className="flex-none text-right">
+            <p className="text-[28px] font-bold leading-none tracking-tight text-brand-dark">{pct}%</p>
+            <p className="mt-1 text-xs text-muted">매칭률</p>
+          </div>
+        )}
+      </div>
+      {pct != null && (
+        <div className="bar-track mt-4">
+          <div className="h-full rounded-full bg-brand" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+    </button>
+  )
+}
+
+function DetailPanel({ job, skills, tab, onTab, why, gap, onOpenGraph }) {
+  const tabClass = (on) =>
+    `h-10 flex-1 rounded-lg text-sm transition-colors ${
+      on ? 'bg-surface font-semibold text-ink shadow-sm' : 'font-medium text-muted hover:text-ink'
+    }`
+
+  return (
+    <aside aria-label="선택한 공고 상세" className="card flex min-w-0 flex-[1_1_400px] flex-col gap-6 p-6 lg:sticky lg:top-0">
       <div>
-        <h1 className="text-2xl font-bold text-white mb-1">공고 매칭</h1>
-        <p className="text-gray-400 text-sm">보유 스킬을 입력하면 GraphSAGE 로 학습된 임베딩 기반으로 공고를 매칭합니다</p>
+        <p className="text-[13px] text-muted">
+          {job.company} · {job.category}
+        </p>
+        <h2 className="mt-1 text-xl font-bold">{job.title}</h2>
       </div>
 
-      {/* 검색 폼 */}
-      <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-4">
-        <SkillInput value={skills} onChange={setSkills} />
-        <div className="flex gap-3">
-          <CategoryInput value={category} onChange={setCategory} />
-          <button
-            onClick={search}
-            disabled={loading || !skills.length}
-            className="flex items-center gap-2 px-5 py-2 bg-indigo-600 rounded-lg text-sm font-medium hover:bg-indigo-500 disabled:opacity-40 transition-colors"
-          >
-            <Search size={15} />
-            {loading ? '검색 중...' : '검색'}
+      <div role="tablist" aria-label="상세 보기" className="flex gap-1 rounded-[10px] bg-soft p-1">
+        <button type="button" role="tab" aria-selected={tab === 'why'} onClick={() => onTab('why')} className={tabClass(tab === 'why')}>
+          추천 근거
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'gap'} onClick={() => onTab('gap')} className={tabClass(tab === 'gap')}>
+          부족 스킬 (Gap)
+        </button>
+      </div>
+
+      {tab === 'why' ? <WhyView data={why} job={job} skills={skills} onOpenGraph={onOpenGraph} /> : <GapView data={gap} />}
+    </aside>
+  )
+}
+
+function Pending({ state }) {
+  if (state === 'error') return <p className="text-sm text-miss-text">불러오지 못했습니다. 잠시 후 다시 시도하세요.</p>
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted">
+      <Loader size={15} className="animate-spin" aria-hidden="true" /> 불러오는 중…
+    </p>
+  )
+}
+
+function WhyView({ data, job, skills, onOpenGraph }) {
+  if (!data || typeof data !== 'object') return <Pending state={data} />
+  const matched = data.matched_skills ?? []
+  const missing = data.missing_skills ?? []
+  const overlap = data.jaccard_score != null ? Math.round(Number(data.jaccard_score) * 100) : null
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <p className="text-sm font-semibold">스킬 관계</p>
+        <div className="flex items-center gap-2.5 rounded-xl bg-canvas px-4 py-5">
+          <div className="flex flex-1 flex-col items-end gap-1.5">
+            {matched.length ? matched.slice(0, 6).map((s) => <span key={s} className="chip chip-me">{s}</span>) : <span className="text-xs text-muted">없음</span>}
+            {matched.length > 6 && <span className="text-xs text-muted">외 {matched.length - 6}개</span>}
+          </div>
+          <div aria-hidden="true" className="h-0.5 w-5 bg-[#9db3ee]" />
+          <div className="w-[92px] flex-none rounded-xl bg-ink px-2 py-3.5 text-center text-[13px] font-semibold leading-snug text-white">
+            이 공고
+          </div>
+          <div aria-hidden="true" className="w-5 border-t-2 border-dashed border-[#e3a869]" />
+          <div className="flex flex-1 flex-col items-start gap-1.5">
+            {missing.length ? missing.slice(0, 6).map((s) => <span key={s} className="chip chip-miss">{s}</span>) : <span className="text-xs text-muted">없음</span>}
+            {missing.length > 6 && <span className="text-xs text-muted">외 {missing.length - 6}개</span>}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-xs text-muted">
+          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-brand" />보유 · 요구 스킬 {matched.length}</span>
+          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-miss" />미보유 · 요구 스킬 {missing.length}</span>
+          <button type="button" onClick={onOpenGraph} className="ml-auto text-xs font-semibold text-brand hover:text-brand-dark">
+            그래프 크게 보기
           </button>
         </div>
       </div>
 
-      {error && (
-        <div className="flex items-center gap-2 text-red-400 text-sm">
-          <AlertCircle size={15} /> {error}
+      <dl className="grid grid-cols-2 gap-3">
+        <div className="rounded-xl bg-canvas p-4">
+          <dt className="text-xs text-muted">스킬 겹침 비율</dt>
+          <dd className="mt-1 text-xl font-bold">{overlap != null ? `${overlap}%` : '—'}</dd>
         </div>
-      )}
-
-      {warning && (
-        <div className="flex items-center gap-2 text-amber-300 text-xs bg-amber-950/40 border border-amber-800 rounded-md px-3 py-2">
-          <AlertCircle size={14} /> {warning}
+        <div className="rounded-xl bg-canvas p-4">
+          <dt className="text-xs text-muted">임베딩 유사도</dt>
+          <dd className="mt-1 text-xl font-bold">{data.gnn_score != null ? Number(data.gnn_score).toFixed(3) : '—'}</dd>
         </div>
-      )}
+      </dl>
 
-      {/* 결과 */}
-      {jobs.length > 0 && (
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-white font-semibold">추천 공고 {jobs.length}개</h2>
-              <span className={`shrink-0 text-xs px-2 py-1 rounded-full ${
-                mode === 'gnn'
-                  ? 'bg-indigo-900/50 text-indigo-300 border border-indigo-700'
-                  : 'bg-yellow-900/50 text-yellow-300 border border-yellow-700'
-              }`}>
-                {mode === 'gnn' ? <><Zap size={10} className="inline mr-1" />GraphSAGE 임베딩</>
-                  : 'Cold Start'}
-              </span>
-            </div>
-            <p className="text-xs text-gray-500">
-              매칭률은 입력한 스킬과 해당 공고 요구 스킬이 얼마나 겹치는지(0–100%)를 나타냅니다.
-            </p>
+      {job.job_skills?.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-sm font-semibold">공고 요구 스킬 전체</p>
+          <div className="flex flex-wrap gap-1.5">
+            {job.job_skills.map((s) => (
+              <span key={s} className={`chip h-7 text-xs ${skills.includes(s) ? 'chip-me' : 'chip-n'}`}>{s}</span>
+            ))}
           </div>
-
-          {jobs.map((job) => {
-            const isExpanded = expanded === job.job_id
-            const isGapOpen = gapJob?.job_id === job.job_id
-            const reqTotal = job.job_skills?.length ?? 0
-            const matched = job.match_count ?? 0
-            const matchPct =
-              job.jaccard != null ? Math.round(Number(job.jaccard) * 100) : null
-            return (
-              <div key={job.job_id} className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
-                <div className="p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap mb-1">
-                        <span className="text-white font-medium text-sm truncate">{job.title}</span>
-                        <span className="text-xs text-gray-500">{job.company}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs bg-indigo-900/40 text-indigo-300 border border-indigo-800 rounded-full px-2 py-0.5">
-                          {job.category}
-                        </span>
-                        {matchPct != null && (
-                          <span
-                            className="text-xs font-semibold tabular-nums rounded-md border border-emerald-800/50 bg-emerald-950/35 px-2 py-0.5 text-emerald-200"
-                            title="내 스킬과 이 공고 요구 스킬의 겹침 정도(자카드 유사도, 0–100%)"
-                          >
-                            매칭률 {matchPct}%
-                          </span>
-                        )}
-                        {reqTotal > 0 && (
-                          <span className="text-xs text-gray-400">
-                            요구 스킬 {reqTotal}개 중 {matched}개 일치
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex gap-2 flex-shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setWhyJob(job)}
-                        className="rounded-md border border-zinc-600/60 bg-zinc-800/40 px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
-                      >
-                        추천 근거
-                      </button>
-                      <button
-                        onClick={() => fetchGap(job)}
-                        className="text-xs px-2 py-1 bg-gray-800 text-gray-300 rounded hover:bg-gray-700 transition-colors"
-                      >
-                        Gap 분석
-                      </button>
-                      <button
-                        onClick={() => setExpanded(isExpanded ? null : job.job_id)}
-                        className="text-gray-400 hover:text-white"
-                      >
-                        {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 필요 스킬 */}
-                  {isExpanded && (
-                    <div className="mt-3 pt-3 border-t border-gray-800">
-                      <p className="text-xs text-gray-400 mb-2">요구 스킬</p>
-                      <div className="flex flex-wrap gap-1">
-                        {(job.job_skills || []).map((s) => (
-                          <span
-                            key={s}
-                            className={`text-xs px-2 py-0.5 rounded-full border ${
-                              skills.includes(s)
-                                ? 'bg-green-900/40 text-green-300 border-green-800'
-                                : 'bg-gray-800 text-gray-400 border-gray-700'
-                            }`}
-                          >
-                            {s}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Gap 분석 패널 */}
-                {isGapOpen && gapResult && (
-                  <div className="bg-gray-950 border-t border-gray-800 p-4">
-                    <p className="text-xs text-gray-400 mb-2 font-medium">
-                      부족한 스킬 (priority 순)
-                    </p>
-                    <div className="space-y-1.5">
-                      {gapResult.missing_skills.slice(0, 8).map((s) => (
-                        <div key={s.skill} className="flex items-center justify-between">
-                          <span className="text-sm text-red-300">{s.skill}</span>
-                          <div className="flex items-center gap-3 text-xs text-gray-500">
-                            <span>중요도 {s.importance_score}</span>
-                            <span className="text-yellow-400 font-medium">
-                              score {s.priority_score}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
-          })}
         </div>
       )}
+    </div>
+  )
+}
 
-      {whyJob && (
-        <GraphModal
-          jobId={whyJob.job_id}
-          skills={skills}
-          onClose={() => setWhyJob(null)}
-        />
-      )}
+function GapView({ data }) {
+  if (!data || typeof data !== 'object') return <Pending state={data} />
+  const rows = (data.missing_skills ?? []).slice(0, 8)
+  if (!rows.length) return <p className="text-sm text-muted">이 공고가 요구하는 스킬을 모두 갖추고 있습니다.</p>
+  const max = Math.max(...rows.map((r) => Number(r.priority_score) || 0), 0.001)
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-baseline justify-between">
+        <p className="text-sm font-semibold">먼저 채울 스킬</p>
+        <p className="text-xs text-muted">우선순위 점수 순</p>
+      </div>
+      {rows.map((r, i) => (
+        <div key={r.skill} className="space-y-1.5">
+          <div className="flex justify-between gap-3 text-sm">
+            <span className="font-semibold">{i + 1}. {r.skill}</span>
+            <span className="text-muted">
+              중요도 {fmt(r.importance_score)} · 우선순위 {fmt(r.priority_score)}
+            </span>
+          </div>
+          <div className="bar-track">
+            <div className="h-full rounded-full bg-miss" style={{ width: `${Math.round(((Number(r.priority_score) || 0) / max) * 100)}%` }} />
+          </div>
+        </div>
+      ))}
+      <Link to="/mentor" className="btn-primary mt-3 w-full">학습 로드맵 보기</Link>
     </div>
   )
 }

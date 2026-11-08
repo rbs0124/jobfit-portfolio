@@ -14,7 +14,7 @@ function RequireAuth({ children }) {
 
   if (!ready) {
     return (
-      <div className="flex h-screen min-h-0 items-center justify-center bg-zinc-950 px-4 text-sm text-zinc-400 antialiased">
+      <div className="flex h-screen min-h-0 items-center justify-center px-4 text-sm text-muted">
         세션 확인 중…
       </div>
     )

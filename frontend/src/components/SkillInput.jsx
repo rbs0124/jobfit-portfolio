@@ -8,6 +8,8 @@ export default function SkillInput({
   placeholder = '스킬 입력 후 Enter (한글 가능)',
   /** 로그인 사용자에게 프리셋 불러오기·저장 표시 */
   presetsEnabled = true,
+  /** <label htmlFor>와 연결할 입력창 id */
+  id,
 }) {
   const [input, setInput] = useState('')
   const [suggestions, setSuggestions] = useState([])
@@ -193,63 +195,107 @@ export default function SkillInput({
 
   return (
     <div>
-      {showPresetBar && (
-        <div className="mb-3 rounded-lg border border-zinc-700/80 bg-zinc-900/50 px-3 py-2.5">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-              내 스킬 프리셋
+      <div ref={wrapRef} className="relative">
+        <div className="flex min-h-[52px] flex-wrap items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 py-2.5 focus-within:border-brand">
+          {value.map((skill) => (
+            <span key={skill} className="chip chip-me">
+              {skill}
+              <button
+                type="button"
+                onClick={() => remove(skill)}
+                aria-label={`${skill} 삭제`}
+                className="flex rounded-full p-0.5 hover:bg-white/60"
+              >
+                <X size={13} strokeWidth={2.4} aria-hidden="true" />
+              </button>
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setPresetMsg('')
-                setSaveOpen(true)
-              }}
-              disabled={!value.length}
-              className="inline-flex items-center gap-1 rounded-md border border-indigo-700/60 bg-indigo-950/40 px-2 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-900/50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <BookmarkPlus size={13} strokeWidth={2} />
-              현재 목록 저장
-            </button>
-          </div>
-          {presets.length === 0 ? (
-            <p className="text-xs text-zinc-500">
-              저장된 프리셋이 없습니다. 스킬을 입력한 뒤 &quot;현재 목록 저장&quot;을 누르면 다음부터 한 번에 불러올 수 있습니다.
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {presets.map((p) => (
-                <div
-                  key={p.preset_id}
-                  className="group flex items-center gap-0.5 rounded-md border border-zinc-600/70 bg-zinc-800/80 pl-2 pr-0.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => applyPreset(p.skills || [])}
-                    className="max-w-[10rem] truncate py-1 text-left text-xs font-medium text-zinc-200 hover:text-white"
-                    title={(p.skills || []).join(', ')}
-                  >
-                    {p.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => deletePreset(e, p.preset_id)}
-                    className="rounded p-1 text-zinc-500 opacity-70 hover:bg-zinc-700 hover:text-red-400 group-hover:opacity-100"
-                    title="프리셋 삭제"
-                    aria-label={`${p.name} 삭제`}
-                  >
-                    <Trash2 size={12} strokeWidth={2} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          ))}
+          <input
+            id={id}
+            className="h-[30px] min-w-[140px] flex-1 border-0 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+            value={input}
+            onChange={handleChange}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                add()
+              }
+              if (e.key === 'Backspace' && !input && value.length) remove(value[value.length - 1])
+              if (e.key === 'Escape') setShowDrop(false)
+            }}
+            onFocus={() => suggestions.length > 0 && setShowDrop(true)}
+            placeholder={placeholder}
+            autoComplete="off"
+          />
+        </div>
+
+        {showDrop && suggestions.length > 0 && (
+          <ul className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-auto rounded-xl border border-line bg-surface py-1 shadow-lg">
+            {suggestions.map((s) => (
+              <li
+                key={s}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  add(s)
+                }}
+                className="flex cursor-pointer items-center justify-between px-3 py-2 text-sm text-ink hover:bg-brand-soft"
+              >
+                <span>{s}</span>
+                <Plus size={14} className="text-muted" aria-hidden="true" />
+              </li>
+            ))}
+            {input && !suggestions.includes(input) && (
+              <li
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  add(input)
+                }}
+                className="cursor-pointer border-t border-line px-3 py-2 text-xs text-muted hover:bg-soft"
+              >
+                &quot;{input}&quot; 그대로 추가
+              </li>
+            )}
+          </ul>
+        )}
+      </div>
+
+      {showPresetBar && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-[13px] text-muted">스킬 프리셋</span>
+          {presets.map((p) => (
+            <span key={p.preset_id} className="chip chip-n border border-line pr-1.5">
+              <button
+                type="button"
+                onClick={() => applyPreset(p.skills || [])}
+                className="max-w-[10rem] truncate hover:text-ink"
+                title={(p.skills || []).join(', ')}
+              >
+                {p.name}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => deletePreset(e, p.preset_id)}
+                className="flex rounded-full p-0.5 text-muted hover:bg-white hover:text-danger"
+                aria-label={`${p.name} 프리셋 삭제`}
+              >
+                <Trash2 size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setPresetMsg('')
+              setSaveOpen(true)
+            }}
+            disabled={!value.length}
+            className="chip border border-dashed border-[#b8c0cc] bg-surface text-body hover:bg-soft disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <BookmarkPlus size={13} strokeWidth={2} aria-hidden="true" />
+            현재 세트 저장
+          </button>
           {presetMsg && (
-            <p
-              className={`mt-2 text-xs ${presetMsgOk ? 'text-emerald-400/90' : 'text-red-400/90'}`}
-            >
-              {presetMsg}
-            </p>
+            <span className={`text-xs ${presetMsgOk ? 'text-ok' : 'text-danger'}`}>{presetMsg}</span>
           )}
         </div>
       )}
@@ -257,7 +303,7 @@ export default function SkillInput({
       {saveOpen && (
         <div
           role="presentation"
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-ink/40 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setSaveOpen(false)
@@ -265,15 +311,14 @@ export default function SkillInput({
             }
           }}
         >
-          <div
-            role="dialog"
-            className="w-full max-w-sm rounded-xl border border-zinc-700 bg-zinc-900 p-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="mb-3 text-sm font-medium text-white">프리셋 이름</p>
+          <div role="dialog" aria-labelledby="preset-title" className="card w-full max-w-sm p-6 shadow-xl">
+            <label id="preset-title" htmlFor="preset-name" className="label">
+              프리셋 이름
+            </label>
             <input
+              id="preset-name"
               autoFocus
-              className="mb-4 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none"
+              className="field mb-5"
               placeholder="예: 백엔드 지원용"
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
@@ -292,93 +337,17 @@ export default function SkillInput({
                   setSaveOpen(false)
                   setSaveName('')
                 }}
-                className="rounded-lg px-3 py-2 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                className="btn-secondary"
               >
                 취소
               </button>
-              <button
-                type="button"
-                onClick={saveCurrentAsPreset}
-                disabled={presetBusy}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-              >
+              <button type="button" onClick={saveCurrentAsPreset} disabled={presetBusy} className="btn-primary">
                 {presetBusy ? '저장 중…' : '저장'}
               </button>
             </div>
           </div>
         </div>
       )}
-
-      <div ref={wrapRef} className="relative mb-2 flex gap-2">
-        <div className="relative flex-1">
-          <input
-            className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-            value={input}
-            onChange={handleChange}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                add()
-              }
-              if (e.key === 'Escape') setShowDrop(false)
-            }}
-            onFocus={() => suggestions.length > 0 && setShowDrop(true)}
-            placeholder={placeholder}
-            autoComplete="off"
-          />
-
-          {showDrop && suggestions.length > 0 && (
-            <ul className="absolute top-full left-0 right-0 z-50 mt-1 max-h-60 overflow-auto rounded-lg border border-gray-700 bg-gray-800 shadow-xl">
-              {suggestions.map((s) => (
-                <li
-                  key={s}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    add(s)
-                  }}
-                  className="flex cursor-pointer items-center justify-between px-3 py-2 text-sm text-gray-200 transition-colors hover:bg-indigo-600 hover:text-white"
-                >
-                  <span>{s}</span>
-                  <span className="text-xs text-gray-400 hover:text-white">선택</span>
-                </li>
-              ))}
-              {input && !suggestions.includes(input) && (
-                <li
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    add(input)
-                  }}
-                  className="cursor-pointer border-t border-gray-700 px-3 py-2 text-xs text-gray-400 hover:bg-gray-700"
-                >
-                  &quot;{input}&quot; 직접 추가
-                </li>
-              )}
-            </ul>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => add()}
-          className="flex-shrink-0 rounded-lg bg-indigo-600 px-3 py-2 transition-colors hover:bg-indigo-500"
-        >
-          <Plus size={16} />
-        </button>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {value.map((skill) => (
-          <span
-            key={skill}
-            className="flex items-center gap-1 rounded-full border border-indigo-700 bg-indigo-900/50 px-3 py-1 text-xs text-indigo-300"
-          >
-            {skill}
-            <button type="button" onClick={() => remove(skill)}>
-              <X size={12} className="hover:text-red-400" />
-            </button>
-          </span>
-        ))}
-      </div>
     </div>
   )
 }

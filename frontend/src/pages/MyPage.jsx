@@ -1,40 +1,34 @@
-import { useEffect, useState } from 'react'
-import { User, Save, AlertCircle, Check } from 'lucide-react'
+import { useState } from 'react'
+import { AlertCircle, Check } from 'lucide-react'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
-import CategoryInput from '../components/CategoryInput'
+import { CATEGORIES } from '../categories'
 
 export default function MyPage() {
   const { user, refresh } = useAuth()
-  const [name, setName] = useState('')
-  const [category, setCategory] = useState('')
-  const [skills, setSkills] = useState([])
+  const [name, setName] = useState(user?.name || '')
+  const [category, setCategory] = useState(user?.target_category || '')
+  const [skills, setSkills] = useState(() => (Array.isArray(user?.skills) ? [...user.skills] : []))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [ok, setOk] = useState('')
 
-  useEffect(() => {
-    if (user) {
-      setName(user.name || '')
-      setCategory(user.target_category || '')
-      setSkills(Array.isArray(user.skills) ? [...user.skills] : [])
-    }
-  }, [user])
+  const reset = () => {
+    setName(user?.name || '')
+    setCategory(user?.target_category || '')
+    setSkills(Array.isArray(user?.skills) ? [...user.skills] : [])
+  }
 
   const save = async (e) => {
-    e?.preventDefault?.()
+    e.preventDefault()
     setError('')
     setOk('')
     setSaving(true)
     try {
-      await api.patch('/auth/me', {
-        name: name.trim() || null,
-        target_category: category || null,
-        skills,
-      })
+      await api.patch('/auth/me', { name: name.trim() || null, target_category: category || null, skills })
       await refresh()
-      setOk('저장했습니다.')
+      setOk('저장했습니다. 다른 화면에도 바로 반영됩니다.')
       setTimeout(() => setOk(''), 3200)
     } catch (err) {
       const d = err.response?.data?.detail
@@ -44,85 +38,75 @@ export default function MyPage() {
     }
   }
 
-  if (!user) {
-    return (
-      <div className="flex min-h-[40vh] items-center justify-center text-sm text-zinc-500">
-        프로필을 불러오는 중…
-      </div>
-    )
-  }
+  if (!user) return <p className="py-20 text-center text-sm text-muted">프로필을 불러오는 중…</p>
+
+  const segClass = (on) =>
+    `h-10 rounded-[10px] border px-4 text-sm font-medium transition-colors ${
+      on ? 'border-ink bg-ink text-white' : 'border-line-strong bg-surface text-body hover:bg-soft'
+    }`
 
   return (
-    <div className="mx-auto max-w-2xl space-y-8">
-      <div>
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">계정</p>
-        <h1 className="mt-1 flex flex-wrap items-center gap-3 text-2xl font-semibold tracking-tight text-white">
-          <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 shadow-md shadow-indigo-900/25">
-            <User size={20} className="text-white" strokeWidth={2} />
-          </span>
-          마이페이지
-        </h1>
-        <p className="mt-2 max-w-prose text-sm text-zinc-400">
-          이름·희망 직군·보유 스킬을 수정하면 멘토 분석과 동료 풀 비교에 반영됩니다.
-        </p>
-      </div>
+    <div className="mx-auto max-w-[760px] space-y-7">
+      <header className="space-y-2">
+        <p className="eyebrow">마이페이지</p>
+        <h1 className="page-title">내 프로필</h1>
+        <p className="page-sub">여기 저장한 직군과 스킬이 공고 매칭, 멘토 분석, 기업 분석에 자동으로 채워집니다.</p>
+      </header>
 
-      <form
-        onSubmit={save}
-        className="space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/40 p-6 shadow-sm"
-      >
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-400">이메일</label>
-          <p className="rounded-xl border border-zinc-800 bg-zinc-950/50 px-3 py-2.5 text-sm text-zinc-300">
-            {user.email}
-          </p>
-          <p className="mt-1 text-[11px] text-zinc-600">변경은 나중에 별도 기능으로 연결할 수 있습니다.</p>
+      <form onSubmit={save} className="card space-y-6 p-7">
+        <div className="flex flex-wrap gap-4">
+          <div className="min-w-[240px] flex-1">
+            <label htmlFor="me-email" className="label">이메일</label>
+            <input id="me-email" type="email" className="field bg-canvas text-body" value={user.email} readOnly />
+            <p className="mt-1.5 text-xs text-muted">이메일은 변경할 수 없습니다.</p>
+          </div>
+          <div className="min-w-[240px] flex-1">
+            <label htmlFor="me-name" className="label">이름 (닉네임)</label>
+            <input id="me-name" type="text" className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="표시 이름" />
+          </div>
         </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-400">이름 (닉네임)</label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-950/60 px-3 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
-            placeholder="표시 이름"
-          />
-        </div>
+        <fieldset>
+          <legend className="label">희망 직군</legend>
+          <div className="flex flex-wrap gap-2">
+            {CATEGORIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={category === c}
+                onClick={() => setCategory(category === c ? '' : c)}
+                className={segClass(category === c)}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-xs text-muted">멘토 분석에서 같은 직군 지원자와 비교하는 기준입니다. 다시 누르면 선택이 풀립니다.</p>
+        </fieldset>
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-400">희망 직군 · 동료 비교 기준</label>
-          <CategoryInput value={category} onChange={setCategory} />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-400">보유 스킬 (프로필·Neo4j 동기화)</label>
-          <SkillInput
-            value={skills}
-            onChange={setSkills}
-            placeholder="스킬 입력 후 Enter"
-          />
+          <label htmlFor="me-skills" className="label">보유 스킬</label>
+          <SkillInput id="me-skills" value={skills} onChange={setSkills} />
+          <p className="mt-1.5 text-xs text-muted">&quot;파이썬&quot;처럼 한글로 입력해도 표준 스킬명으로 맞춰 저장합니다.</p>
         </div>
 
         {error && (
-          <p className="flex items-center gap-2 text-sm text-red-400">
-            <AlertCircle size={16} className="flex-shrink-0" /> {error}
+          <p role="alert" className="flex items-center gap-2 text-sm text-miss-text">
+            <AlertCircle size={16} aria-hidden="true" /> {error}
           </p>
         )}
         {ok && (
-          <p className="flex items-center gap-2 text-sm text-emerald-400">
-            <Check size={16} className="flex-shrink-0" /> {ok}
+          <p role="status" className="flex items-center gap-2 text-sm text-ok">
+            <Check size={16} aria-hidden="true" /> {ok}
           </p>
         )}
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-45 sm:w-auto sm:px-8"
-        >
-          <Save size={17} strokeWidth={2} />
-          {saving ? '저장 중…' : '프로필 저장'}
-        </button>
+        <div className="flex justify-end gap-2 border-t border-[#eef1f5] pt-5">
+          <button type="button" onClick={reset} className="btn-secondary">되돌리기</button>
+          <button type="submit" disabled={saving} className="btn-primary min-w-[140px]">
+            {saving ? '저장 중…' : '프로필 저장'}
+          </button>
+        </div>
       </form>
     </div>
   )

@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { useNavigate, Link, Navigate } from 'react-router-dom'
-import { Activity } from 'lucide-react'
+import { useNavigate, Navigate } from 'react-router-dom'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import { formatApiError } from '../utils/apiError'
+import AuthShell from '../components/AuthShell'
 
 export default function Login() {
   const navigate = useNavigate()
@@ -13,16 +13,9 @@ export default function Login() {
   const [loading, setLoading] = useState(false)
 
   if (!ready) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-gray-950 text-sm text-gray-400">
-        로딩 중…
-      </div>
-    )
+    return <div className="flex min-h-screen items-center justify-center text-sm text-muted">로딩 중…</div>
   }
-
-  if (isAuthenticated) {
-    return <Navigate to="/match" replace />
-  }
+  if (isAuthenticated) return <Navigate to="/match" replace />
 
   const submit = async (e) => {
     e.preventDefault()
@@ -41,55 +34,40 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 flex items-center justify-center">
-      <div className="w-full max-w-sm">
-        <div className="flex flex-col items-center mb-8">
-          <div className="flex items-center gap-2 mb-2">
-            <Activity className="text-indigo-400" size={32} />
-            <span className="text-3xl font-bold text-white">JobFit</span>
-          </div>
-          <p className="text-gray-400 text-sm">스킬 기반 채용 공고 매칭</p>
+    <AuthShell tab="login" title="다시 오신 걸 환영합니다" sub="저장한 스킬과 희망 직군이 그대로 이어집니다.">
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <label htmlFor="email" className="label">이메일</label>
+          <input
+            id="email"
+            type="email"
+            className="field h-12"
+            placeholder="you@example.com"
+            value={form.email}
+            onChange={(e) => setForm({ ...form, email: e.target.value })}
+            required
+          />
         </div>
-
-        <form onSubmit={submit} className="bg-gray-900 border border-gray-800 rounded-xl p-6 space-y-4">
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">이메일</label>
-            <input
-              type="email"
-              className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">비밀번호</label>
-            <input
-              type="password"
-              className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              required
-            />
-          </div>
-          {error && (
-            <p className="whitespace-pre-wrap break-words rounded-lg border border-red-900/50 bg-red-950/25 px-3 py-2 text-xs leading-relaxed text-red-300">
-              {error}
-            </p>
-          )}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2 bg-indigo-600 rounded-lg text-sm font-medium hover:bg-indigo-500 disabled:opacity-50 transition-colors"
-          >
-            {loading ? '로그인 중...' : '로그인'}
-          </button>
-          <p className="text-center text-xs text-gray-500">
-            계정이 없으신가요?{' '}
-            <Link to="/register" className="text-indigo-400 hover:underline">회원가입</Link>
+        <div>
+          <label htmlFor="password" className="label">비밀번호</label>
+          <input
+            id="password"
+            type="password"
+            className="field h-12"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            required
+          />
+        </div>
+        {error && (
+          <p role="alert" className="whitespace-pre-wrap break-words rounded-lg bg-miss-soft px-3 py-2 text-xs leading-relaxed text-miss-text">
+            {error}
           </p>
-        </form>
-      </div>
-    </div>
+        )}
+        <button type="submit" disabled={loading} className="btn-primary mt-2 h-12 w-full text-[15px]">
+          {loading ? '로그인 중…' : '로그인'}
+        </button>
+      </form>
+    </AuthShell>
   )
 }
