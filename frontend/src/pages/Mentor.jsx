@@ -218,7 +218,7 @@ export default function Mentor() {
             title={fromUsers ? '① 같은 직군 지원자와 나' : '① 시장 벤치마크와 나'}
             sub={fromUsers
               ? `${category} 지원자 ${comp.total_competitors ?? 0}명이 많이 가진 스킬 순서입니다. 막대는 해당 스킬을 가진 비율입니다.`
-              : '지원자 표본이 작아 공고 데이터로 직군 기준을 만들었습니다. 막대는 상대 비중입니다.'}>
+              : '지원자 표본이 작아 국내 공고로 직군 기준을 만들었습니다. 막대는 해당 직군 공고 중 그 스킬을 요구한 비율입니다.'}>
             {comp.note && <p className="rounded-lg bg-miss-tint px-3 py-2 text-sm text-miss-text">{comp.note}</p>}
             <div className="flex flex-wrap gap-3">
               <ChipBox title="강점 · 많이 요구되고 내가 가진 스킬" items={comp.strengths} kind="me" />
