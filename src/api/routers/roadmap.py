@@ -14,6 +14,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 
 from src.api.deps import get_skill_normalizer, neo4j_session  # L2: 공유 캐시
+from src.api.routers.trends import kr_category_skill_freq
+from src.common.categories import validate_job_category
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/roadmap", tags=["roadmap"])
@@ -236,6 +238,9 @@ def _fallback_explanation(ordered_skills: list[str], user_skills: list[str], ste
 class RoadmapRequest(BaseModel):
     skills: list[str]
     job_id: str | None = None  # 특정 공고 지정 시
+    # 2026-11-10: 직군 지정 시 국내 해당 직군 공고에서 등장 비율이 높은 미보유 기술 20개로 로드맵
+    # (미지정 시 기존처럼 전체 그래프 중요도 상위)
+    category: str | None = None
 
 
 # ── 엔드포인트 ───────────────────────────────────────────────────────────────
@@ -244,11 +249,18 @@ class RoadmapRequest(BaseModel):
 def start_roadmap(
     req: RoadmapRequest,
     background_tasks: BackgroundTasks,
+    neo4j=Depends(neo4j_session),
 ):
     # C10 수정: async def → def. 본문에서 동기 SkillNormalizer 호출.
     """기능 3: 커리어 로드맵 생성 시작. job_id를 반환하고 비동기 처리."""
     normalizer = _get_normalizer()
     canonical = normalizer.normalize_skill_list(req.skills)
+
+    gap = None
+    if req.category and not req.job_id:
+        owned = set(canonical)
+        rows = kr_category_skill_freq(neo4j, validate_job_category(req.category), 20 + len(owned))
+        gap = [r["skill"] for r in rows if r["skill"] not in owned][:20]
 
     task_id = str(uuid.uuid4())
     _jobs[task_id] = {"status": "pending"}
@@ -258,7 +270,7 @@ def start_roadmap(
         task_id,
         canonical,
         req.job_id,
-        None,
+        gap,
         None,
         None,
     )

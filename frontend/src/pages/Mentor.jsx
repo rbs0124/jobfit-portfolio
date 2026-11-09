@@ -27,7 +27,7 @@ function gdsTrendScore(s) {
 const ANALYSIS_STEPS = [
   { id: 1, label: '동료 · 시장 비교', desc: '같은 직군 지원자(또는 공고) 스킬 분포' },
   { id: 2, label: '그래프 트렌드', desc: '직군 그래프의 중심 스킬' },
-  { id: 3, label: 'AI 학습 로드맵', desc: '선행 관계를 지킨 학습 순서' },
+  { id: 3, label: '학습 로드맵', desc: '선행 관계를 지킨 학습 순서' },
 ]
 
 const SECTIONS = [
@@ -86,7 +86,7 @@ export default function Mentor() {
       setLive((prev) => ({ ...prev, trends, step: 2 }))
 
       setAnalysisStep(3)
-      const { data: start } = await api.post('/roadmap/start', { skills })
+      const { data: start } = await api.post('/roadmap/start', { skills, category })
       let roadmap = null
       let roadmapError = null
       for (let i = 0; i < 20; i++) {
@@ -265,7 +265,7 @@ export default function Mentor() {
 
           {live.step >= 2 && (
             <Section id="trend" title="직군 트렌드"
-              sub={`스킬 관계 그래프에서 ${category} 공고와 가장 많이 연결된 스킬입니다. 점수 = 중요도 × 직군 내 빈도를 최고값 기준 100으로 맞춘 값입니다.`}>
+              sub={`국내 ${category} 공고에서 자주 요구되는 스킬입니다. 점수 = 중요도 × 직군 내 빈도를 최고값 기준 100으로 맞춘 값입니다.`}>
               {trendRows.length === 0 ? (
                 <p className="text-sm text-muted">트렌드 데이터가 없습니다.</p>
               ) : (
@@ -293,7 +293,7 @@ export default function Mentor() {
           )}
 
           {live.step >= 3 && (
-            <Section id="road" title="AI 학습 로드맵"
+            <Section id="road" title="학습 로드맵"
               sub="선행 관계를 지켜 배우는 순서입니다. 이미 가진 스킬은 건너뜁니다.">
               {live.roadmapError && (
                 <p role="alert" className="flex items-start gap-2 rounded-lg bg-miss-soft px-3 py-2 text-sm text-miss-text">
@@ -302,7 +302,7 @@ export default function Mentor() {
               )}
               {typeof roadmap?.explanation === 'string' && roadmap.explanation.trim() && (
                 <div className="rounded-xl bg-brand-tint px-5 py-4 text-sm leading-7 text-[#24324f]">
-                  <p className="mb-1 text-[13px] font-bold text-brand-dark">AI 코멘트</p>
+                  <p className="mb-1 text-[13px] font-bold text-brand-dark">로드맵 설명</p>
                   <p className="whitespace-pre-wrap">{roadmap.explanation.trim()}</p>
                 </div>
               )}

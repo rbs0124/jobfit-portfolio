@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from src.api.deps import get_skill_normalizer, neo4j_session  # L2: 공유 캐시
-from src.common.categories import category_freq_property, validate_job_category
+from src.api.routers.trends import kr_category_skill_freq  # 2026-11-10: 국내 공고 기준 시장 집계
+from src.common.categories import validate_job_category
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/competitor", tags=["competitor"])
@@ -19,23 +20,17 @@ router = APIRouter(prefix="/competitor", tags=["competitor"])
 _MIN_USERS = 5  # D13: 30→5 — 졸업작품 규모에서 30명 기준은 항상 market_average로만 fallback됨
 
 
+def _market_rows(neo4j, category: str) -> list[dict]:
+    """직군 공고(국내) 기반 스킬 등장 비율 상위 30개. frequency = 실제 비율(0~1)."""
+    return [
+        {"skill": r["skill"], "importance_score": r["importance_score"], "frequency": r["category_freq"]}
+        for r in kr_category_skill_freq(neo4j, category, 30)
+    ]
+
+
 def _market_benchmark_rows(neo4j, category: str) -> list[dict]:
-    """직군 공고 기반 스킬 가중치 (항상 계산 — 동료 풀과 별도 시각화용)."""
-    cat_key = category_freq_property(category)
-    result = neo4j.run(
-        """
-        MATCH (s:Skill)
-        WHERE s.importance_score IS NOT NULL
-          AND s[$cat_key] IS NOT NULL AND s[$cat_key] > 0
-        RETURN s.name AS skill,
-               s.importance_score AS importance_score,
-               s[$cat_key] AS frequency
-        ORDER BY s[$cat_key] DESC
-        LIMIT 30
-        """,
-        cat_key=cat_key,
-    )
-    rows = [dict(r) for r in result]
+    """직군 공고 기반 스킬 가중치 (항상 계산 — 동료 풀과 별도 시각화용). 최고값 기준 상대 비중."""
+    rows = _market_rows(neo4j, category)
     max_f = max((float(r.get("frequency") or 0) for r in rows), default=1.0) or 1.0
     return [
         {
@@ -98,21 +93,7 @@ def compare_competitors(
         source = "user_db"
         total_competitors = user_count
     else:
-        cat_key = category_freq_property(cat)
-        result = neo4j.run(
-            """
-            MATCH (s:Skill)
-            WHERE s.importance_score IS NOT NULL
-              AND s[$cat_key] IS NOT NULL AND s[$cat_key] > 0
-            RETURN s.name AS skill,
-                   s.importance_score AS importance_score,
-                   s[$cat_key] AS frequency
-            ORDER BY s[$cat_key] DESC
-            LIMIT 30
-            """,
-            cat_key=cat_key,
-        )
-        rows = [dict(r) for r in result]
+        rows = _market_rows(neo4j, cat)
         source = "market_average"
         total_competitors = user_count
 

@@ -157,7 +157,7 @@ export default function Match() {
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-bold">추천 공고 {jobs.length}개</h2>
               <span className="chip chip-n h-[26px] text-xs">
-                {mode === 'gnn' ? 'GraphSAGE 임베딩' : '스킬 겹침 검색 (Cold Start)'}
+                {mode === 'gnn' ? 'SBERT + GNN 임베딩' : '스킬 겹침 검색 (Cold Start)'}
               </span>
             </div>
             <p className="text-[13px] text-muted">매칭률 = 내 스킬과 공고 요구 스킬이 겹치는 정도 (0–100%)</p>
