@@ -155,7 +155,7 @@ export default function Mentor() {
           {analyzing && <Loader size={15} className="animate-spin" aria-hidden="true" />}
           {analyzing ? '분석 중…' : live ? '다시 분석' : '분석 시작'}
         </button>
-        <p className="basis-full text-xs text-muted">분석에 쓴 직군과 스킬은 프로필에 저장되어 같은 직군 동료 비교(30명 이상일 때)에 포함됩니다.</p>
+        <p className="basis-full text-xs text-muted">분석에 쓴 직군과 스킬은 프로필에 저장되어 같은 직군 동료 비교(5명 이상일 때)에 포함됩니다.</p>
       </section>
 
       {error && (
@@ -211,7 +211,7 @@ export default function Mentor() {
               sub={`${fromUsers ? '동료' : '시장'} 상위 스킬 ${top.length}개 중 ${top.length - missingTop.length}개 보유`} />
             <Metric label="보완할 스킬" value={`${missingTop.length}개`} tone="text-miss-text" sub="상위 스킬 중 아직 없는 것" />
             <Metric label="비교 기준" value={fromUsers ? `${comp.total_competitors ?? 0}명` : '공고 시장'}
-              sub={fromUsers ? `같은 직군(${category}) 지원자` : '같은 직군 지원자가 30명 미만이라 공고 분포로 비교'} />
+              sub={fromUsers ? `같은 직군(${category}) 지원자` : '같은 직군 지원자가 5명 미만이라 국내 공고 분포로 비교'} />
           </section>
 
           <Section id="peer"

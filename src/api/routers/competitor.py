@@ -1,7 +1,7 @@
 """
 기능 6: 경쟁자 비교
 - POST /competitor/compare : 동일 직군 사용자 집계 vs 내 스킬
-  - 30명 미만 → 시장 평균(importance_score) 대체
+  - 5명 미만 → 국내 직군 공고의 기술 등장 비율로 대체
 """
 
 import logging
@@ -58,7 +58,7 @@ def compare_competitors(
     """
     기능 6: 경쟁자 비교
     - 동일 직군 User들의 스킬 빈도 집계
-    - 30명 미만 → 해당 직군 공고 기반 시장 평균으로 대체
+    - 5명 미만 → 국내 해당 직군 공고 기반 시장 분포로 대체
     """
     cat = validate_job_category(req.category)
     normalizer = _get_normalizer()
@@ -139,5 +139,5 @@ def compare_competitors(
         "weaknesses": [s["skill"] for s in weaknesses[:10]],
         "unique_skills": unique_skills,
         "coverage_pct": coverage,
-        "note": "30명 미만으로 시장 평균 사용" if source == "market_average" else None,
+        "note": f"{_MIN_USERS}명 미만으로 국내 공고 분포 사용" if source == "market_average" else None,
     }
