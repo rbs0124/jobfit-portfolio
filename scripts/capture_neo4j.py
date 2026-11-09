@@ -1,7 +1,8 @@
 """논문·포스터용 Neo4j 그래프 그림 (Neo4j Browser의 SVG/PNG 내보내기 + 2배 해상도 화면 캡처).
 
 준비: Neo4j(7474/7687) 실행, 저장소 루트 .env 에 NEO4J_USER / NEO4J_PASSWORD.
-실행: .venv/Scripts/python.exe scripts/capture_neo4j.py [출력 폴더]   (기본: board_build/captures)
+실행: .venv/Scripts/python.exe scripts/capture_neo4j.py [출력 폴더] [--live]   (기본: board_build/captures)
+      --live 는 기업 노드에 실제 기업명을 표시해 board_build/captures/live/ 에 저장 (논문·포스터용 아님)
 
 캡처 전용 빈 프로필에 접속 정보·스타일(밝은 테마, 결과 노드 자동 연결 끔, 기업명 숨김)을 넣고 쿼리마다
 neo4j_<이름>.svg / .png(Neo4j 내보내기)와 neo4j_<이름>_screen.png(그래프 영역 2배 캡처)를 저장한다.
@@ -14,7 +15,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from capture_screens import CDP, ROOT, connect, with_chrome
+from capture_screens import CDP, LIVE, ROOT, connect, out_dir, with_chrome
 
 BROWSER = "http://localhost:7474/browser/"
 
@@ -165,9 +166,9 @@ async def run(out: Path):
 
 
 def main():
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "board_build" / "captures"
-    out.mkdir(parents=True, exist_ok=True)
-    with_chrome(run, out)
+    if LIVE:
+        GRASS["node.Company"]["caption"] = "{name}"  # live: 실제 기업명 표시
+    with_chrome(run, out_dir())
 
 
 if __name__ == "__main__":

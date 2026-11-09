@@ -1,7 +1,8 @@
 """논문 그림 3~6 / 포스터용 화면 캡처 (2배 해상도 PNG, 국내 기업명·공고 제목 가림).
 
 준비: 백엔드(8001)·프론트(5173) 실행, 저장소 루트에 .env.capture.local (CAPTURE_EMAIL, CAPTURE_PASSWORD).
-실행: .venv/Scripts/python.exe scripts/capture_screens.py [출력 폴더]   (기본: board_build/captures)
+실행: .venv/Scripts/python.exe scripts/capture_screens.py [출력 폴더] [--live]   (기본: board_build/captures)
+      --live 는 가림 없이 실제 화면 그대로 board_build/captures/live/ 에 저장 (논문·포스터용 아님)
 
 Chrome을 headless + 원격 디버깅으로 띄우고 CDP로 조작한다(추가 패키지 없음, websockets는 uvicorn[standard]에 포함).
 가림: API 응답(JSON.parse)의 company/title 값을 "기업 A", "채용 공고 1"로 바꾸고, 기업 목록의 이름도 같은 표로 화면에서 바꾼다.
@@ -24,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 FRONT, API, PORT = "http://localhost:5173", "http://127.0.0.1:8001", 9333
 W, H, DPR = 1440, 900, 2
+# --live: 가림 없이 실제 화면 그대로 (board_build/captures/live/). 국내 공고 제목·기업명이 보이므로 논문·포스터에는 쓰지 않는다
+LIVE = "--live" in sys.argv
 
 MASK_JS = r"""
 (() => {
@@ -152,7 +155,8 @@ async def run(out):
         c = CDP(ws)
         await c.send("Page.enable")
         await c.send("Emulation.setDeviceMetricsOverride", width=W, height=H, deviceScaleFactor=DPR, mobile=False)
-        await c.send("Page.addScriptToEvaluateOnNewDocument", source=MASK_JS)
+        if not LIVE:
+            await c.send("Page.addScriptToEvaluateOnNewDocument", source=MASK_JS)
         await c.goto("/login", ready="true")
         await c.js(f"localStorage.setItem('token', {json.dumps(login_token())})")
 
@@ -195,10 +199,16 @@ async def run(out):
         await c.shot(out, "fig6_company")
 
 
-def main():
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "board_build" / "captures"
+def out_dir() -> Path:
+    """출력 폴더: 인자로 준 폴더, 없으면 board_build/captures (--live 면 그 아래 live/)."""
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    out = Path(args[0]) if args else ROOT / "board_build" / "captures" / ("live" if LIVE else "")
     out.mkdir(parents=True, exist_ok=True)
-    with_chrome(run, out)
+    return out
+
+
+def main():
+    with_chrome(run, out_dir())
 
 
 if __name__ == "__main__":
