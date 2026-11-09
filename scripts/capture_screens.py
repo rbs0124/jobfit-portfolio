@@ -123,10 +123,32 @@ def login_token():
     return json.load(urllib.request.urlopen(req))["access_token"]
 
 
-async def run(out):
+async def connect():
     ws_url = next(t["webSocketDebuggerUrl"] for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json"))
                   if t["type"] == "page")
-    async with websockets.connect(ws_url, max_size=None) as ws:
+    return websockets.connect(ws_url, max_size=None)
+
+
+def with_chrome(run_fn, out):
+    """headless Chrome(빈 프로필)을 띄워 run_fn(out)을 실행하고 닫는다."""
+    with tempfile.TemporaryDirectory() as profile:
+        chrome = subprocess.Popen([CHROME, "--headless=new", f"--remote-debugging-port={PORT}",
+                                   f"--user-data-dir={profile}", f"--window-size={W},{H}", "about:blank"])
+        try:
+            for _ in range(50):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version")
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            asyncio.run(run_fn(out))
+        finally:
+            chrome.terminate()
+            chrome.wait(timeout=10)
+
+
+async def run(out):
+    async with await connect() as ws:
         c = CDP(ws)
         await c.send("Page.enable")
         await c.send("Emulation.setDeviceMetricsOverride", width=W, height=H, deviceScaleFactor=DPR, mobile=False)
@@ -176,20 +198,7 @@ async def run(out):
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "board_build" / "captures"
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as profile:
-        chrome = subprocess.Popen([CHROME, "--headless=new", f"--remote-debugging-port={PORT}",
-                                   f"--user-data-dir={profile}", f"--window-size={W},{H}", "about:blank"])
-        try:
-            for _ in range(50):
-                try:
-                    urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/version")
-                    break
-                except OSError:
-                    time.sleep(0.2)
-            asyncio.run(run(out))
-        finally:
-            chrome.terminate()
-            chrome.wait(timeout=10)
+    with_chrome(run, out)
 
 
 if __name__ == "__main__":
