@@ -190,11 +190,22 @@ def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10, categor
     return [dict(r) for r in result]
 
 
+def job_url(job_id: str | None) -> str | None:
+    """국내 수집 공고의 원본 공고 페이지 주소. job_id 'wanted:<번호>' → .../wd/<번호>.
+
+    수집 데이터(data/sets/{base,test}/jobs.csv)의 url 열과 같은 규칙 (2,974건 전부 일치 확인, 2026-11-10).
+    국내 공고가 아니면 None. 오래된 공고는 마감되어 있을 수 있다.
+    """
+    src, _, num = (job_id or "").partition(":")
+    return f"https://www.wanted.co.kr/wd/{num}" if src == SERVICE_JOB_SOURCE and num.isdigit() else None
+
+
 def _enrich_job_match_fields(jobs: list[dict], user_set: set[str]) -> None:
     """jaccard·match_count·missing_skills를 각 공고 dict에 채움 (제자리 수정)."""
     for job in jobs:
         job_set = set(job.get("job_skills") or [])
         job["jaccard"] = _jaccard(user_set, job_set)
+        job["url"] = job_url(job.get("job_id"))
         job["match_count"] = len(user_set & job_set)
         job["missing_skills"] = list(job_set - user_set)
 

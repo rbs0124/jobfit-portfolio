@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Search, AlertCircle, Loader } from 'lucide-react'
+import { Search, AlertCircle, Loader, ExternalLink } from 'lucide-react'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
@@ -261,6 +261,17 @@ function DetailPanel({ job, skills, tab, onTab, why, gap, onOpenGraph }) {
           {job.company} · {job.category}
         </p>
         <h2 className="mt-1 text-xl font-bold">{job.title}</h2>
+        {job.url && (
+          <a
+            href={job.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="원본 공고 페이지가 새 탭에서 열립니다 (마감된 공고일 수 있음)"
+            className="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-brand hover:underline"
+          >
+            원본 공고 보기 <ExternalLink size={14} aria-hidden="true" />
+          </a>
+        )}
       </div>
 
       <div role="tablist" aria-label="상세 보기" className="flex gap-1 rounded-[10px] bg-soft p-1">
