@@ -278,7 +278,7 @@ def match_jobs(
                 "category_note": None if jobs else empty_note}
 
     cold_min = get_cold_start_min_skills()
-    if len(canonical) < cold_min or not store.ready:
+    if len(canonical) < cold_min or not store.ready:  # 기본 2: 평가 질의(보이는 기술 2개 이상)와 같은 경로
         return cold_start_response()
 
     # Explore — 2026-10-07: 후보를 공고 스킬 mean-pool 로 생성 (C1 변경). 직군은 후보를 뽑기 전에 적용

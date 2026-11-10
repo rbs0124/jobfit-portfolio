@@ -6,7 +6,7 @@
   "skill_feat_dim": 399,
   "gnn_hidden_dim": 256,
   "gnn_output_dim": 128,
-  "cold_start_min_skills": 5,
+  "cold_start_min_skills": 2,
   "requires_weight": 1.0,
   "company_feat_dim": 39
 }
