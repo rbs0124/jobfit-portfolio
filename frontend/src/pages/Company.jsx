@@ -41,7 +41,7 @@ export default function Company() {
           setRoadmap(data.result)
           setRoadmapState('done')
           clearInterval(timerRef.current)
-        } else if (data.status === 'error' || attempts >= 40) {
+        } else if (data.status === 'error' || attempts >= 60) { // 최대 90초: LLM 설명(NVIDIA, 제한 45초) 포함
           setRoadmapState('error')
           clearInterval(timerRef.current)
         }

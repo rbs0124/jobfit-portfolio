@@ -5,6 +5,7 @@
 """
 
 import logging
+import re
 import os
 import uuid
 from typing import Annotated
@@ -109,7 +110,7 @@ def _build_roadmap(
             # 사이클 발생 시 DFS 순서 fallback
             ordered = list(nx.dfs_preorder_nodes(G))
 
-        # 4. Gemini RAG — 순서 설명 생성
+        # 4. LLM(NVIDIA API) — 순서 설명 생성
         steps = []
         for i, skill in enumerate(ordered, 1):
             preds = list(G.predecessors(skill))
@@ -141,11 +142,15 @@ def _generate_explanation(
     job_id: str | None,
     steps: list[dict],
 ) -> str:
-    """Gemini: 그래프 기반 선행 관계를 반영한 구체적 학습 코멘트. 15s timeout."""
+    """LLM 설명: 그래프 선행 관계를 반영한 학습 코멘트. 2026-11-12 Gemini → NVIDIA API Catalog(OpenAI 호환).
+    무료 API라 응답이 14~50초 걸려 제한 시간을 NVIDIA_TIMEOUT(기본 45초)으로 둔다. 실패·시간 초과 시 규칙 기반 문장."""
     import os
+    import json
+    import urllib.request
     import concurrent.futures
 
-    api_key = os.getenv("GEMINI_API_KEY", "")
+    api_key = os.getenv("NVIDIA_API_KEY", "")
+    timeout = float(os.getenv("NVIDIA_TIMEOUT", "45"))
     if not api_key:
         return _fallback_explanation(ordered_skills, user_skills, steps)
 
@@ -184,20 +189,33 @@ def _generate_explanation(
 전체 9~14문장 분량. 목록 기호는 필요할 때만 쓰고, 같은 문장 패턴을 반복하지 마세요."""
 
     def _call():
-        from google import genai as g
-        client = g.Client(api_key=api_key)
-        return client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), contents=prompt).text.strip()
+        body = {
+            "model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
+            "max_tokens": 900,
+            "chat_template_kwargs": {"thinking": False, "enable_thinking": False},  # 추론 끔 (모델마다 키 이름이 달라 둘 다)
+        }
+        req = urllib.request.Request(
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = json.loads(r.read())["choices"][0]["message"]["content"]
+        # 화면은 일반 텍스트(pre-wrap)라 마크다운 굵게·제목 기호는 뗀다
+        return re.sub(r"\*\*|^#+\s*", "", text, flags=re.M).strip()
 
     # `with` 블록은 빠져나갈 때 shutdown(wait=True)로 호출 완료까지 기다려 타임아웃이 무력화됨
-    # → 직접 만들고 wait=False로 닫아, 15초가 지나면 응답을 버리고 fallback으로 진행
+    # → 직접 만들고 wait=False로 닫아, 제한 시간이 지나면 응답을 버리고 fallback으로 진행
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        return ex.submit(_call).result(timeout=15)
+        return ex.submit(_call).result(timeout=timeout)
     except concurrent.futures.TimeoutError:
-        logger.warning("Gemini 타임아웃 (15s) — fallback 사용")
+        logger.warning(f"LLM 설명 시간 초과 ({timeout:.0f}s) — fallback 사용")
         return _fallback_explanation(ordered_skills, user_skills, steps)
     except Exception as e:
-        logger.warning(f"Gemini 설명 생성 실패 (fallback 사용): {type(e).__name__}")
+        logger.warning(f"LLM 설명 생성 실패 (fallback 사용): {type(e).__name__}")
         return _fallback_explanation(ordered_skills, user_skills, steps)
     finally:
         ex.shutdown(wait=False)

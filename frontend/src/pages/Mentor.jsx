@@ -89,7 +89,7 @@ export default function Mentor() {
       const { data: start } = await api.post('/roadmap/start', { skills, category })
       let roadmap = null
       let roadmapError = null
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 45; i++) { // 최대 90초: LLM 설명(NVIDIA, 제한 45초) 포함
         await new Promise((r) => setTimeout(r, 2000))
         const { data: poll } = await api.get(`/roadmap/status/${start.task_id}`)
         if (poll.status === 'done') {
