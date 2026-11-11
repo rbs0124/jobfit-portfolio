@@ -89,6 +89,8 @@ export default function SkillInput({
   }, [presetsEnabled, showToast])
 
   useEffect(() => {
+    // 마운트 시 프리셋 불러오기 (비동기 fetch 패턴, 연쇄 렌더 없음)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadPresets()
   }, [loadPresets])
 

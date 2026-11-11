@@ -26,6 +26,8 @@ export function AuthProvider({ children }) {
   }, [])
 
   useEffect(() => {
+    // 마운트 시 토큰으로 사용자 불러오기 (비동기 fetch 패턴)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh()
   }, [refresh])
 
@@ -48,6 +50,7 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Provider와 같은 파일에 두는 훅
 export function useAuth() {
   const ctx = useContext(AuthContext)
   if (!ctx) throw new Error('useAuth must be used within AuthProvider')
