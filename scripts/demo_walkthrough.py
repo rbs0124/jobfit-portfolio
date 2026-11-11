@@ -1,14 +1,20 @@
-"""개인 시연 녹화용 자동 조작 (가림 없음). 화면에 보이는 Chrome 창을 최대화해 전 기능을 천천히 보여 준다.
+"""개인 시연 녹화용 자동 조작 (가림 없음). 화면에 보이는 Chrome 창을 전체 화면(배율 1.5)으로 띄워 전 기능을 천천히 보여 준다.
 
-준비: Docker(Neo4j·Postgres), 백엔드(8001), 프론트(5173) 실행. 녹화는 OBS로 따로 한다.
-실행: .venv/Scripts/python.exe scripts/demo_walkthrough.py [시작 전 대기 초, 기본 8]
+준비: Docker(Neo4j·Postgres), 백엔드(8001), 프론트(5173) 실행.
+실행: .venv/Scripts/python.exe scripts/demo_walkthrough.py [시작 전 대기 초, 기본 8] [--obs]
+  --obs: OBS(WebSocket 서버 켜짐, 포트 4455)로 녹화까지 자동. 임시 장면 'JobFit 시연'(주 모니터 디스플레이 캡처만)을 만들어
+         데스크톱 오디오 켜기·마이크 끄기 → 녹화 → 정지 → 원래 장면·음소거 상태로 되돌리고 임시 장면 삭제.
+         비밀번호는 %APPDATA%/obs-studio/plugin_config/obs-websocket/config.json 에서 읽는다(출력 안 함).
 순서: 회원가입 → 로그인 → 공고 매칭(추천 근거·그래프·부족 스킬·더 보기·직군 필터·프리셋) → 커리어 멘토
       → 기업 분석(목록·검색·맞춤 로드맵) → 마이페이지(직군·스킬 저장) → 로그아웃
 시연 계정(demo_시각@example.com)이 새로 생긴다. 끝나면 출력되는 이메일로 지우면 된다.
 """
 
 import asyncio
+import base64
+import hashlib
 import json
+import os
 import random
 import subprocess
 import sys
@@ -23,7 +29,76 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from capture_screens import CDP, CHROME, FRONT  # noqa: E402  (브라우저 제어 재사용)
 
 PORT = 9334   # 그림 캡처(9333)와 따로
-START_DELAY = float(sys.argv[1]) if len(sys.argv) > 1 else 8
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+START_DELAY = float(ARGS[0]) if ARGS else 8
+USE_OBS = "--obs" in sys.argv
+OBS_SCENE, OBS_INPUT = "JobFit 시연", "JobFit 시연 화면"
+
+
+class OBS:
+    """obs-websocket v5 최소 클라이언트 (추가 패키지 없음)."""
+
+    def __init__(self, ws):
+        self.ws, self.n = ws, 0
+
+    @classmethod
+    async def connect(cls):
+        cfg = Path(os.environ["APPDATA"]) / "obs-studio/plugin_config/obs-websocket/config.json"
+        c = json.loads(cfg.read_text(encoding="utf-8"))
+        ws = await websockets.connect(f"ws://127.0.0.1:{c.get('server_port', 4455)}", max_size=None)
+        hello = json.loads(await ws.recv())["d"]
+        ident = {"rpcVersion": 1, "eventSubscriptions": 0}
+        if "authentication" in hello:
+            a = hello["authentication"]
+            secret = base64.b64encode(hashlib.sha256((c["server_password"] + a["salt"]).encode()).digest()).decode()
+            ident["authentication"] = base64.b64encode(hashlib.sha256((secret + a["challenge"]).encode()).digest()).decode()
+        await ws.send(json.dumps({"op": 1, "d": ident}))
+        assert json.loads(await ws.recv())["op"] == 2, "OBS 인증 실패"
+        return cls(ws)
+
+    async def req(self, kind, **data):
+        self.n += 1
+        rid = str(self.n)
+        await self.ws.send(json.dumps({"op": 6, "d": {"requestType": kind, "requestId": rid, "requestData": data}}))
+        while True:
+            m = json.loads(await self.ws.recv())
+            if m["op"] == 7 and m["d"]["requestId"] == rid:
+                st = m["d"]["requestStatus"]
+                if not st["result"]:
+                    raise RuntimeError(f"OBS {kind}: {st.get('code')} {st.get('comment')}")
+                return m["d"].get("responseData", {})
+
+    async def prepare(self):
+        """임시 장면에 주 모니터 디스플레이 캡처 → 데스크톱 오디오 켜고 마이크 끔. 되돌릴 상태를 기억."""
+        sp = await self.req("GetSpecialInputs")
+        self.desk, self.mic = sp.get("desktop1"), sp.get("mic1")
+        self.prev_scene = (await self.req("GetCurrentProgramScene"))["currentProgramSceneName"]
+        self.prev_mute = {n: (await self.req("GetInputMute", inputName=n))["inputMuted"] for n in (self.desk, self.mic) if n}
+        await self.req("CreateScene", sceneName=OBS_SCENE)
+        await self.req("CreateInput", sceneName=OBS_SCENE, inputName=OBS_INPUT, inputKind="monitor_capture",
+                       inputSettings={}, sceneItemEnabled=True)
+        # 기존 디스플레이 캡처의 모니터 ID는 모니터 구성이 바뀌면 낡는다 → 지금 목록에서 주 모니터(좌표 0,0)를 고른다
+        items = (await self.req("GetInputPropertiesListPropertyItems", inputName=OBS_INPUT,
+                                propertyName="monitor_id"))["propertyItems"]
+        main_mon = next((i for i in items if "@ 0,0" in i["itemName"]), items[0])
+        await self.req("SetInputSettings", inputName=OBS_INPUT, inputSettings={"monitor_id": main_mon["itemValue"]})
+        print("OBS 캡처 모니터:", main_mon["itemName"], flush=True)
+        await self.req("SetCurrentProgramScene", sceneName=OBS_SCENE)
+        if self.desk:
+            await self.req("SetInputMute", inputName=self.desk, inputMuted=False)
+        if self.mic:
+            await self.req("SetInputMute", inputName=self.mic, inputMuted=True)
+
+    async def restore(self):
+        """prepare 가 중간에 실패해도 되돌릴 수 있게, 있는 것만 되돌린다."""
+        if getattr(self, "prev_scene", None):
+            await self.req("SetCurrentProgramScene", sceneName=self.prev_scene)
+        for n, m in getattr(self, "prev_mute", {}).items():
+            await self.req("SetInputMute", inputName=n, inputMuted=m)
+        if OBS_INPUT in [i["inputName"] for i in (await self.req("GetInputList"))["inputs"]]:
+            await self.req("RemoveInput", inputName=OBS_INPUT)
+        if OBS_SCENE in [s["sceneName"] for s in (await self.req("GetSceneList"))["scenes"]]:
+            await self.req("RemoveScene", sceneName=OBS_SCENE)
 
 # 클릭 위치를 보여 주는 파란 원 (OS 마우스는 움직이지 않으므로)
 CURSOR_JS = r"""
@@ -191,12 +266,32 @@ async def run(email, password):
         print("시연 끝", flush=True)
 
 
+async def record(email, password):
+    """OBS 녹화로 감싼 시연. 실패해도 녹화 정지·원상 복구."""
+    obs = await OBS.connect()
+    started = False
+    try:
+        await obs.prepare()
+        await asyncio.sleep(2)   # 캡처 준비
+        await obs.req("StartRecord")
+        started = True
+        print("OBS 녹화 시작", flush=True)
+        await run(email, password)
+        await asyncio.sleep(3)
+    finally:
+        if started:
+            out = await obs.req("StopRecord")
+            print("OBS 녹화 파일:", out.get("outputPath"), flush=True)
+        await obs.restore()
+        await obs.ws.close()
+
+
 def main():
     email = f"demo_{time.strftime('%m%d%H%M%S')}@example.com"
     password = f"Demo!{random.randint(100000, 999999)}"
     with tempfile.TemporaryDirectory() as profile:
         chrome = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={profile}",
-                                   "--start-maximized", "--no-first-run", "--no-default-browser-check",
+                                   "--start-fullscreen", "--force-device-scale-factor=1.5", "--no-first-run", "--no-default-browser-check",
                                    "--disable-features=Translate", f"--app={FRONT}/login"])
         try:
             for _ in range(50):
@@ -205,7 +300,7 @@ def main():
                     break
                 except OSError:
                     time.sleep(0.2)
-            asyncio.run(run(email, password))
+            asyncio.run(record(email, password) if USE_OBS else run(email, password))
             time.sleep(3)
         finally:
             chrome.terminate()
