@@ -290,9 +290,17 @@ def main():
     email = f"demo_{time.strftime('%m%d%H%M%S')}@example.com"
     password = f"Demo!{random.randint(100000, 999999)}"
     with tempfile.TemporaryDirectory() as profile:
+        # 비밀번호 저장·변경(유출 경고) 안내 창이 시연 중 뜨지 않도록 빈 프로필에 미리 끔
+        (Path(profile) / "Default").mkdir()
+        (Path(profile) / "Default" / "Preferences").write_text(json.dumps({
+            "credentials_enable_service": False,
+            "profile": {"password_manager_enabled": False, "password_manager_leak_detection": False},
+        }), encoding="utf-8")
         chrome = subprocess.Popen([CHROME, f"--remote-debugging-port={PORT}", f"--user-data-dir={profile}",
                                    "--start-fullscreen", "--force-device-scale-factor=1.5", "--no-first-run", "--no-default-browser-check",
-                                   "--disable-features=Translate", f"--app={FRONT}/login"])
+                                   "--password-store=basic",
+                                   "--disable-features=Translate,PasswordLeakDetection,PasswordManagerOnboarding",
+                                   f"--app={FRONT}/login"])
         try:
             for _ in range(50):
                 try:
