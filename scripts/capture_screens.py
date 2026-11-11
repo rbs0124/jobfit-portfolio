@@ -187,12 +187,12 @@ async def run(out):
             await c.shot(out, name, f"#{sec}")
         await c.shot(out, "fig5_mentor_full")
 
-        # 그림 6: 희망 기업 분석 (목록 5번째 기업 — 부족 기술이 Kubernetes·Kafka·Java 등 백엔드 성격)
+        # 그림 6: 희망 기업 분석 (유모스원 — 부족 기술이 Kubernetes·Kafka·Java 등 백엔드 성격. 2026-11-12 묶음 이름 제외로 5번째→4번째)
         await c.goto("/company")
         await c.click_text("검색")
         await c.wait("document.body.innerText.includes('검색 결과')")
         await asyncio.sleep(1)
-        await c.js("[...document.querySelectorAll('main button')].filter((b) => b.innerText.includes('공고 '))[4].click()")
+        await c.js("[...document.querySelectorAll('main button')].filter((b) => b.innerText.includes('공고 '))[3].click()")
         await c.wait("document.body.innerText.includes('스킬 커버리지')")
         await c.wait("!document.body.innerText.includes('생성 중')", timeout=90)  # 기업 맞춤 로드맵 완료까지
         await asyncio.sleep(1.5)
