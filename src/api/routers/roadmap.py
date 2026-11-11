@@ -97,7 +97,8 @@ def _build_roadmap(
                 """,
                 gap=gap_skills,
             )
-            edges = [(r["src"], r["dst"]) for r in prereq_result]
+            edge_info = {(r["src"], r["dst"]): (r["confidence"], r["source"]) for r in prereq_result}
+            edges = list(edge_info)
 
         # 3. 위상 정렬 (사이클 제외됨 — parallel:true는 이미 필터링)
         G = nx.DiGraph()
@@ -120,7 +121,7 @@ def _build_roadmap(
                 "prerequisites": preds,
             })
 
-        explanation = _generate_explanation(ordered, user_skills, target_job_id, steps)
+        explanation = _generate_explanation(ordered, user_skills, target_job_id, steps, edge_info)
 
         _jobs[job_id_key] = {
             "status": "done",
@@ -141,62 +142,78 @@ def _generate_explanation(
     user_skills: list[str],
     job_id: str | None,
     steps: list[dict],
+    edge_info: dict | None = None,
 ) -> str:
-    """LLM 설명: 그래프 선행 관계를 반영한 학습 코멘트. 2026-11-12 Gemini → NVIDIA API Catalog(OpenAI 호환).
-    무료 API라 응답이 14~50초 걸려 제한 시간을 NVIDIA_TIMEOUT(기본 45초)으로 둔다. 실패·시간 초과 시 규칙 기반 문장."""
+    """로드맵 설명 = 규칙 문장(순서 요약·왜 이 순서인가) + LLM 학습 팁(학습 방법·보유 스킬 연결·주의점).
+    2026-11-12: 순서의 근거는 LLM이 지어내지 않도록 그래프 통계로 쓴다. LLM은 NVIDIA API Catalog(OpenAI 호환),
+    temperature 0 + 고정 seed(NVIDIA_SEED, 기본 1112 — 평가 seed 42·1·2와 별개)로 같은 입력이면 거의 같은 문장.
+    응답이 14~50초 걸려 제한 시간 NVIDIA_TIMEOUT(기본 45초). 키 없음·실패·시간 초과면 학습 팁도 규칙 문장."""
+    if not ordered_skills:
+        return "학습할 스킬이 없습니다."
+    return _order_reason(ordered_skills, steps, edge_info or {}) + "\n\n" + (
+        _llm_tips(ordered_skills, user_skills, job_id) or _fallback_tips(ordered_skills, user_skills))
+
+
+def _order_reason(ordered_skills: list[str], steps: list[dict], edge_info: dict) -> str:
+    """순서 요약·왜 이 순서인가 규칙 문장. 선행 관계마다 가장 강한 근거 하나를 공고 동시출현 비율로 적는다."""
+    chain = " → ".join(ordered_skills[:8]) + (" …" if len(ordered_skills) > 8 else "")
+    lines = ["순서 요약", f"{chain} (총 {len(ordered_skills)}개, 이미 가진 스킬은 제외)", "", "왜 이 순서인가",
+             "선행 관계는 채용 공고에서 두 기술이 함께 요구되는 통계로 정했습니다. 실제 학습 의존성과 다를 수 있습니다."]
+    reasons = []
+    for st in steps:
+        skill, pre = st.get("skill"), st.get("prerequisites") or []
+        if not pre:
+            continue
+        best = max(pre, key=lambda p: edge_info.get((p, skill), (0, ""))[0] or 0)
+        conf, src = edge_info.get((best, skill), (None, None))
+        if src == "cooccurrence" and conf:
+            reasons.append(f"- {skill}: {best} 다음 ({skill} 요구 공고의 {conf:.0%}가 {best}도 요구)")
+        else:
+            reasons.append(f"- {skill}: {', '.join(pre)} 다음")
+    lines += reasons[:6] or ["- 이번 기술들 사이에는 선행 관계가 없어 부족 기술 목록 순서를 따랐습니다."]
+    return "\n".join(lines)
+
+
+def _llm_tips(ordered_skills: list[str], user_skills: list[str], job_id: str | None) -> str | None:
+    """학습 팁(학습 방법·보유 스킬과 연결·주의점) — LLM. 실패·시간 초과·키 없음이면 None."""
     import os
     import json
     import urllib.request
     import concurrent.futures
 
     api_key = os.getenv("NVIDIA_API_KEY", "")
-    timeout = float(os.getenv("NVIDIA_TIMEOUT", "45"))
     if not api_key:
-        return _fallback_explanation(ordered_skills, user_skills, steps)
-
-    chain_lines = []
-    for st in steps[:12]:
-        skill = st.get("skill", "")
-        pre = st.get("prerequisites") or []
-        if pre:
-            chain_lines.append(f"- {skill} ← 선행: {', '.join(pre)}")
-        else:
-            chain_lines.append(f"- {skill} ← 선행 없음(로드맵 상 첫 관문)")
-    chain_block = "\n".join(chain_lines) if chain_lines else "(단계 없음)"
-
+        return None
+    timeout = float(os.getenv("NVIDIA_TIMEOUT", "45"))
     user_list = ", ".join(user_skills[:14]) or "(입력 없음)"
-    target = f"특정 채용 공고(job_id={job_id})에 맞춘 보완" if job_id else "보유 스킬 바깥의 고중요도 갭을 줄이는 방향"
-
+    target = f"특정 채용 공고(job_id={job_id})에 맞춘 보완" if job_id else "보유 스킬 바깥의 부족 기술을 줄이는 방향"
     prompt = f"""당신은 시니어 소프트웨어 엔지니어 출신 커리어 멘토입니다. 템플릿 문장(예: "체계적으로", "성공적인", "매우 중요합니다")을 쓰지 마세요.
 
 [사용자가 이미 갖고 있는 스킬]
 {user_list}
 
-[그래프의 PREREQUISITE 관계를 반영해 위상 정렬한 학습 단계 — 실제 순서]
-{chain_block}
-(주의: 이 선행 관계는 채용 공고에서 기술이 함께 요구되는 통계로 추정한 것이라, 실제 학습 의존성과 다를 수 있습니다.
-예를 들어 서로 다른 언어·플랫폼 사이의 선행 관계(Java → Node.js 등)는 "공고에서 자주 함께 요구된다"는 뜻일 뿐입니다.)
+[학습 순서 (이미 정해짐)]
+{" → ".join(ordered_skills[:12])}
 
 [맥락]
 {target}
 
-아래 형식을 지켜 한국어로만 작성하세요. 추상적인 격려 한마디로 끝내지 마세요.
+아래 세 항목만 한국어로 작성하세요. 학습 순서나 선행 관계의 이유는 이미 따로 설명했으므로 쓰지 마세요.
+각 항목은 제목("학습 방법", "보유 스킬과 연결", "주의점")만 한 줄에 쓰고 다음 줄부터 내용을 쓰세요. 번호와 마크다운 기호는 쓰지 마세요.
 
-1) 순서 요약: 이 체인이 한 줄로 어떤 의미인지 (1~2문장, 구체적 용어 사용)
-2) 왜 이 순서인가: 선행 관계를 언급하며 2~4문장. 실제로 기술적 의존성이 분명한 관계(예: Java → Spring Boot)만 이유를 설명하세요.
-   선행 관계가 어색하면 이유를 지어내지 말고, "공고에서 함께 요구되는 경우가 많아 앞에 놓였다"고만 쓰거나 언급하지 마세요.
-3) 학습 방법: 앞에서 3개 이내 스킬만 골라, 각각 "무엇을 만들/풀 문제로 연습하면 되는지" 한 줄씩
-4) 사용자 스킬과 연결: 보유 스킬 중 1~2개를 직접 이름 붙여 "이번 로드맵의 어디와 맞물리는지" 1~2문장
-5) 주의점: 흔한 착오나 시간 낭비 포인트 1문장
+학습 방법: 순서 앞쪽 3개 이내 스킬만 골라, 각각 "무엇을 만들/풀 문제로 연습하면 되는지" 한 줄씩
+보유 스킬과 연결: 보유 스킬 중 1~2개를 직접 이름 붙여, 새로 배울 스킬을 익힐 때 어떻게 활용할지 1~2문장
+주의점: 흔한 착오나 시간 낭비 포인트 1문장
 
-전체 9~14문장 분량. 목록 기호는 필요할 때만 쓰고, 같은 문장 패턴을 반복하지 마세요."""
+전체 5~8문장."""
 
     def _call():
         body = {
             "model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.3,
-            "max_tokens": 900,
+            "temperature": 0,
+            "seed": int(os.getenv("NVIDIA_SEED", "1112")),
+            "max_tokens": 700,
             "chat_template_kwargs": {"thinking": False, "enable_thinking": False},  # 추론 끔 (모델마다 키 이름이 달라 둘 다)
         }
         req = urllib.request.Request(
@@ -206,52 +223,34 @@ def _generate_explanation(
         )
         with urllib.request.urlopen(req, timeout=timeout) as r:
             text = json.loads(r.read())["choices"][0]["message"]["content"]
-        # 화면은 일반 텍스트(pre-wrap)라 마크다운 굵게·제목 기호는 뗀다
-        return re.sub(r"\*\*|^#+\s*", "", text, flags=re.M).strip()
+        # 화면은 일반 텍스트(pre-wrap)라 마크다운 굵게·제목 기호와, 규칙 문장과 겹치는 번호("1) ")는 뗀다
+        return re.sub(r"^#*\s*\d\)\s*|^#+\s*|\*\*", "", text, flags=re.M).strip()
 
     # `with` 블록은 빠져나갈 때 shutdown(wait=True)로 호출 완료까지 기다려 타임아웃이 무력화됨
-    # → 직접 만들고 wait=False로 닫아, 제한 시간이 지나면 응답을 버리고 fallback으로 진행
+    # → 직접 만들고 wait=False로 닫아, 제한 시간이 지나면 응답을 버리고 규칙 문장으로 진행
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        return ex.submit(_call).result(timeout=timeout)
+        return ex.submit(_call).result(timeout=timeout) or None
     except concurrent.futures.TimeoutError:
-        logger.warning(f"LLM 설명 시간 초과 ({timeout:.0f}s) — fallback 사용")
-        return _fallback_explanation(ordered_skills, user_skills, steps)
+        logger.warning(f"LLM 학습 팁 시간 초과 ({timeout:.0f}s) — 규칙 문장 사용")
     except Exception as e:
-        logger.warning(f"LLM 설명 생성 실패 (fallback 사용): {type(e).__name__}")
-        return _fallback_explanation(ordered_skills, user_skills, steps)
+        logger.warning(f"LLM 학습 팁 생성 실패 (규칙 문장 사용): {type(e).__name__}")
     finally:
         ex.shutdown(wait=False)
+    return None
 
 
-def _fallback_explanation(ordered_skills: list[str], user_skills: list[str], steps: list[dict]) -> str:
-    if not ordered_skills:
-        return "학습할 스킬이 없습니다."
+def _fallback_tips(ordered_skills: list[str], user_skills: list[str]) -> str:
+    """학습 팁 규칙 문장 (LLM 없을 때)."""
+    first = ", ".join(ordered_skills[:3])
     user_pick = [s for s in user_skills[:3] if s]
-    lines = []
-    chain_preview = " → ".join(ordered_skills[:8])
-    if len(ordered_skills) > 8:
-        chain_preview += f" … (총 {len(ordered_skills)}개)"
-    lines.append(
-        f"위상 정렬된 학습 줄기는 대략 「{chain_preview}」입니다. "
-        "선행 화살표가 가리키는 노드를 건너뛰면 뒤쪽 항목을 배울 때 오류 메시지·개념 공백에서 자주 막힙니다."
-    )
-    if user_pick:
-        lines.append(
-            f"지금 보유한 {', '.join(user_pick)}와 겹치는 구간은 실전 프로젝트에 바로 꽂아 검증하고, "
-            "로드맵에서 이름이 새로 나온 항목은 공식 문서·짧은 미니 프로젝트로 '이름–개념–출력'을 맞추는 데 시간을 쓰는 편이 안전합니다."
-        )
-    else:
-        lines.append(
-            "아직 입력된 보유 스킬이 없어 로드맵은 순수 갭 기준입니다. 각 노드를 '읽기 + 작은 과제' 단위로 끊어 진도를 재는 것을 권합니다."
-        )
-    # 선행 한 줄: 첫 스텝에 선수가 있는 경우
-    for st in steps[:2]:
-        pre = st.get("prerequisites") or []
-        if pre and st.get("skill"):
-            lines.append(f"{st['skill']} 직전에는 {', '.join(pre)}의 실행 맥락을 손으로 익숙해지는 것이 선행 조건에 가깝습니다.")
-            break
-    return " ".join(lines)
+    link = (f"지금 보유한 {', '.join(user_pick)}와 겹치는 구간은 실전 프로젝트에 바로 적용해 검증하세요."
+            if user_pick else "아직 입력된 보유 스킬이 없어 로드맵은 부족 기술만으로 만들었습니다.")
+    return "\n".join([
+        "학습 방법", f"앞쪽의 {first}부터 공식 문서와 짧은 미니 프로젝트로 하나씩 익히세요.", "",
+        "보유 스킬과 연결", link, "",
+        "주의점", "여러 기술을 한꺼번에 시작하기보다 한 단계씩 '읽기 + 작은 과제'로 끊어 진도를 재는 편이 안전합니다.",
+    ])
 
 
 # ── 스키마 ───────────────────────────────────────────────────────────────────
