@@ -13,13 +13,11 @@ GNNExplainer / Integrated Gradients 같은 model-faithful explanation 은 미구
 """
 
 import logging
-from typing import Annotated
 
-import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from src.api.deps import get_model_store, get_skill_normalizer, ModelStore, neo4j_session
+from src.api.deps import get_skill_normalizer, neo4j_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/explain", tags=["explain"])
@@ -36,7 +34,6 @@ class ExplainRequest(BaseModel):
 @router.post("/job")
 def explain_job(
     req: ExplainRequest,
-    store: Annotated[ModelStore, Depends(get_model_store)],
     neo4j=Depends(neo4j_session),
 ):
     """
@@ -133,17 +130,8 @@ def explain_job(
     job_skill_set = set(job_skills.keys())
     union_size = len(user_set | job_skill_set)
     jaccard = len(matched) / union_size if union_size else 0.0
-    # A2-4 수정: inline mean → ModelStore 단일 헬퍼로 통일
-    gnn_score = None
-    if store.ready and canonical:
-        user_emb = store.encode_user_via_gnn(canonical)
-        if user_emb is not None:
-            job_idx_map = store.node_id_map.get("job", {})
-            if req.job_id in job_idx_map:
-                job_emb = store.job_embeddings[job_idx_map[req.job_id]]
-                u = user_emb / (np.linalg.norm(user_emb) + 1e-9)
-                j = job_emb / (np.linalg.norm(job_emb) + 1e-9)
-                gnn_score = round(float(np.dot(u, j)), 4)
+    # 2026-11-12: gnn_score(공고 노드 임베딩 기준, 개발 중 폐기한 방식) 제거.
+    # 화면의 점수는 /jobs/match 응답의 score·sim·role_fit(실제 순위 기준)을 쓴다.
 
     return {
         "job_id": req.job_id,
@@ -152,6 +140,5 @@ def explain_job(
         "matched_skills": list(matched),
         "missing_skills": list(missing),
         "jaccard_score": round(jaccard, 4),
-        "gnn_score": gnn_score,
         "graph": {"nodes": nodes, "edges": edges},
     }

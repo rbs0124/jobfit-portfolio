@@ -26,7 +26,8 @@ export default function MyPage() {
     setOk('')
     setSaving(true)
     try {
-      await api.patch('/auth/me', { name: name.trim() || null, target_category: category || null, skills })
+      const { data } = await api.patch('/auth/me', { name: name.trim() || null, target_category: category || null, skills })
+      if (Array.isArray(data?.skills)) setSkills(data.skills) // 서버가 정규화한 이름(k8s → Kubernetes)으로 바로 표시
       await refresh()
       setOk('저장했습니다. 다른 화면에도 바로 반영됩니다.')
       setTimeout(() => setOk(''), 3200)

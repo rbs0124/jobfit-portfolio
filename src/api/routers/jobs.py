@@ -302,16 +302,27 @@ def match_jobs(
 
     # RD 재랭킹 (Exploit). 동점은 job_id 오름차순 (평가 rank 와 같은 규칙)
     rd = _role_direction_rerank(canonical, cands, neo4j)
+    sim = dict(cands)   # 1단계 기술 벡터 코사인 (화면 표시용, 2026-11-12 gnn_score 대체)
     for j in jobs_data:
         j["score"], j["role_fit"] = rd.get(j["job_id"], (0.0, 0.0))
+        j["sim"] = sim.get(j["job_id"])
     jobs_data.sort(key=lambda x: (-x["score"], x["job_id"]))
 
-    category_note = None if jobs_data else empty_note
+    # 2026-11-12: 직군 필터 안에서는 결과가 늘 채워지므로, 상위 결과의 절반 이상이 겹치는 스킬 0개면 안내 (순위는 그대로)
+    top = jobs_data[:req.top_k]
+    no_overlap = sum(1 for j in top if not j.get("match_count"))
+    if not top:
+        category_note = empty_note
+    elif cat and no_overlap * 2 >= len(top):
+        category_note = (f"'{cat}' 직군 공고 중 입력한 스킬과 겹치는 공고가 적습니다 "
+                         f"({len(top)}개 중 {no_overlap}개는 겹치는 스킬 없음). 관련성이 낮을 수 있습니다.")
+    else:
+        category_note = None
 
     # C12: trained=False (mock 임베딩) 시 클라이언트에 명시
     trained_flag = (store.meta.trained if store.meta else None)
     return {
-        "jobs": jobs_data[:req.top_k],
+        "jobs": top,
         "mode": "gnn",
         "retrieval": "hyb_skill_mean+role_direction",   # 2026-10-22: HYB 스킬 mean-pool 후보 → 직무 방향성 재정렬
         "matched_skills": canonical,

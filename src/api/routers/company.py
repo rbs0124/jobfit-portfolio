@@ -19,6 +19,9 @@ router = APIRouter(prefix="/company", tags=["company"])
 
 _get_normalizer = get_skill_normalizer
 
+# 2026-11-12: 실제 기업이 아닌 묶음 이름(일본 근무 공고 69건)은 기업 목록에서만 뺀다. 추천 대상에는 남는다.
+NOT_A_COMPANY = ["원티드_일본 현지 채용"]
+
 
 @router.get("/list")
 def list_companies(
@@ -31,26 +34,27 @@ def list_companies(
         result = neo4j.run(
             """
             MATCH (c:Company)-[:HIRES]->(:Job {source: $src})
-            WHERE toLower(c.name) CONTAINS toLower($q)
+            WHERE toLower(c.name) CONTAINS toLower($q) AND NOT c.name IN $exclude
             WITH DISTINCT c
             RETURN c.name AS name,
                    COUNT { (c)-[:HIRES]->(:Job {source: $src}) } AS job_count
             ORDER BY job_count DESC, name
             LIMIT $limit
             """,
-            q=q, limit=limit, src=SERVICE_JOB_SOURCE,
+            q=q, limit=limit, src=SERVICE_JOB_SOURCE, exclude=NOT_A_COMPANY,
         )
     else:
         result = neo4j.run(
             """
             MATCH (c:Company)-[:HIRES]->(:Job {source: $src})
+            WHERE NOT c.name IN $exclude
             WITH DISTINCT c
             RETURN c.name AS name,
                    COUNT { (c)-[:HIRES]->(:Job {source: $src}) } AS job_count
             ORDER BY job_count DESC, name
             LIMIT $limit
             """,
-            limit=limit, src=SERVICE_JOB_SOURCE,
+            limit=limit, src=SERVICE_JOB_SOURCE, exclude=NOT_A_COMPANY,
         )
     companies = [dict(r) for r in result]
     return {"companies": companies}

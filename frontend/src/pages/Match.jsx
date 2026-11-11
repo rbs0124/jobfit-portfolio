@@ -7,6 +7,7 @@ import SkillInput from '../components/SkillInput'
 import CategoryInput from '../components/CategoryInput'
 import GraphModal from '../components/GraphModal'
 import { formatApiError } from '../utils/apiError'
+import { categoryLabel } from '../categories'
 
 const FIRST_PAGE = 5
 // 중요도는 원값(수천 단위), 우선순위는 0~1 → 크기에 맞춰 표시
@@ -24,7 +25,7 @@ export default function Match() {
   const [jobs, setJobs] = useState([])
   const [mode, setMode] = useState('')
   const [warning, setWarning] = useState('')
-  const [note, setNote] = useState('') // 직군 필터 결과가 없을 때 백엔드 안내 (category_note)
+  const [note, setNote] = useState('') // 직군 필터 결과가 없거나 겹침이 적을 때 백엔드 안내 (category_note)
   const [searched, setSearched] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -153,6 +154,11 @@ export default function Match() {
 
       {jobs.length > 0 && (
         <>
+          {note && (
+            <p role="status" className="flex items-center gap-2 rounded-lg bg-miss-soft px-3 py-2 text-sm text-miss-text">
+              <AlertCircle size={15} aria-hidden="true" /> {note}
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-bold">추천 공고 {jobs.length}개</h2>
@@ -160,7 +166,9 @@ export default function Match() {
                 {mode === 'gnn' ? 'SBERT + GNN 임베딩' : '스킬 겹침 검색 (Cold Start)'}
               </span>
             </div>
-            <p className="text-[13px] text-muted">매칭률 = 내 스킬과 공고 요구 스킬이 겹치는 정도 (0–100%)</p>
+            <p className="text-[13px] text-muted">
+              {mode === 'gnn' ? '순위 = 추천 점수 순 · ' : ''}매칭률 = 내 스킬과 공고 요구 스킬이 겹치는 정도 (0–100%)
+            </p>
           </div>
 
           <div className="flex flex-wrap items-start gap-6">
@@ -224,11 +232,14 @@ function JobCard({ job, active, onSelect }) {
           <p className="text-[13px] text-muted">{job.company}</p>
           <h3 className="mt-1 truncate text-[17px] font-bold">{job.title}</h3>
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <span className="chip chip-n h-[26px] text-xs">{job.category}</span>
+            <span className="chip chip-n h-[26px] text-xs">{categoryLabel(job.category)}</span>
             {reqTotal > 0 && (
               <span className="text-[13px] text-muted">
                 요구 스킬 {reqTotal}개 중 {job.match_count ?? 0}개 보유
               </span>
+            )}
+            {job.score != null && (
+              <span className="text-[13px] text-muted">· 추천 점수 {Number(job.score).toFixed(2)}</span>
             )}
           </div>
         </div>
@@ -258,7 +269,7 @@ function DetailPanel({ job, skills, tab, onTab, why, gap, onOpenGraph }) {
     <aside aria-label="선택한 공고 상세" className="card flex min-w-0 flex-[1_1_400px] flex-col gap-6 p-6 lg:sticky lg:top-0">
       <div>
         <p className="text-[13px] text-muted">
-          {job.company} · {job.category}
+          {job.company} · {categoryLabel(job.category)}
         </p>
         <h2 className="mt-1 text-xl font-bold">{job.title}</h2>
         {job.url && (
@@ -331,16 +342,7 @@ function WhyView({ data, job, skills, onOpenGraph }) {
         </div>
       </div>
 
-      <dl className="grid grid-cols-2 gap-3">
-        <div className="rounded-xl bg-canvas p-4">
-          <dt className="text-xs text-muted">스킬 겹침 비율</dt>
-          <dd className="mt-1 text-xl font-bold">{overlap != null ? `${overlap}%` : '—'}</dd>
-        </div>
-        <div className="rounded-xl bg-canvas p-4">
-          <dt className="text-xs text-muted">임베딩 유사도</dt>
-          <dd className="mt-1 text-xl font-bold">{data.gnn_score != null ? Number(data.gnn_score).toFixed(3) : '—'}</dd>
-        </div>
-      </dl>
+      <ScoreGrid job={job} overlap={overlap} />
 
       {job.job_skills?.length > 0 && (
         <div className="space-y-2">
@@ -352,6 +354,38 @@ function WhyView({ data, job, skills, onOpenGraph }) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// 순위를 정한 실제 값 (4.5절): 추천 점수 = 0.5·기술 유사도 + 0.5·직무 적합도 (후보 50개 안에서 0~1로 맞춤)
+function ScoreGrid({ job, overlap }) {
+  const num = (v, d = 2) => (v != null && Number.isFinite(Number(v)) ? Number(v).toFixed(d) : '—')
+  const cells = [
+    ['스킬 겹침 비율', overlap != null ? `${overlap}%` : '—', '내 스킬과 공고 요구 스킬이 겹치는 정도'],
+  ]
+  if (job.score != null) {
+    cells.push(
+      ['추천 점수', num(job.score), '순위 기준. 기술 유사도와 직무 적합도를 반씩 반영 (후보 50개 안의 상대값)'],
+      ['기술 유사도', num(job.sim), '내 스킬 벡터와 공고 스킬 벡터의 코사인 유사도'],
+      ['직무 적합도', job.role_fit != null ? `${Math.round(Number(job.role_fit) * 100)}%` : '—', '이 공고 직무의 공고 중 내 스킬을 요구하는 평균 비율'],
+    )
+  }
+  return (
+    <div className="space-y-2">
+      <dl className="grid grid-cols-2 gap-3">
+        {cells.map(([label, value, hint]) => (
+          <div key={label} className="rounded-xl bg-canvas p-4" title={hint}>
+            <dt className="text-xs text-muted">{label}</dt>
+            <dd className="mt-1 text-xl font-bold">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-xs text-muted">
+        {job.score != null
+          ? '순위는 추천 점수 순입니다. 겹치는 스킬이 적어도 직무가 맞으면 위에 올 수 있습니다.'
+          : '겹치는 스킬 수 순으로 찾았습니다 (Cold Start, 스킬 1개 입력 등).'}
+      </p>
     </div>
   )
 }
