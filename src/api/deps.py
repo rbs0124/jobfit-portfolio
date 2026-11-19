@@ -76,7 +76,7 @@ def get_pg_engine():
             logger.warning(
                 "POSTGRES_URL 미설정 — 로컬 개발용 기본 URL 사용. 운영 시 .env 에 실제 URL을 넣으세요."
             )
-        _pg_engine = create_engine(url)
+        _pg_engine = create_engine(url, pool_pre_ping=True)  # DB 컨테이너가 다시 켜져도 끊긴 연결 재사용 안 함 (run-package cdf2813)
         _SessionLocal = sessionmaker(bind=_pg_engine)
     return _pg_engine
 
