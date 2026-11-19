@@ -32,12 +32,6 @@ alembic>=1.13.0
 # LLM (google.genai.Client — roadmap / prerequisite / skill_extractor fallback)
 google-genai>=1.0.0
 
-# Trends
-pytrends>=4.9.2
-
-# Scheduling
-apscheduler>=3.10.4
-
 # Auth
 passlib[bcrypt]>=1.7.4
 # v0.2: bcrypt 4.1+ / 5.x 는 passlib 1.7.4 의 버전 감지·72바이트 self-test 와 충돌 (회원가입/로그인 500 위험)

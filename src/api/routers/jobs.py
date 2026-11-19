@@ -19,10 +19,8 @@ from src.api.deps import (
     ModelStore,
     neo4j_session,
 )
-from src.api.real_pool import get_real_pool_store, RealPoolStore
+from src.common.roadmap_gap import cached_gap_stats
 from src.common.categories import (
-    ALLOWED_JOB_CATEGORIES,
-    category_freq_property,
     validate_job_category,
 )
 from src.common.project_config import get_cold_start_min_skills
@@ -122,7 +120,7 @@ def _skillmean_candidates(
     스킬 임베딩은 Phase 4 GraphSAGE 학습 결과(offline GNN). 기존 '공고 = GNN job 임베딩' 방식은 질의와 공고가
     다른 공간에 있어(자기 검색 순위 중앙값 수백 위) 후보 품질이 낮았음 → 평가 V4 .062 → V4_skillmean_rr .162
     (P@10, dedup·Jac≥0.3, seed 3개 평균. results/COMPARISON_kaggle_vs_merged_20261006.md 9절).
-    real_pool(실공고) 매칭과 같은 방식. "런타임 GraphSAGE message passing" 아님 — offline GNN 스킬 임베딩 + online vector.
+    "런타임 GraphSAGE message passing" 아님 — offline GNN 스킬 임베딩 + online vector.
     """
     s2i = store.node_id_map.get("skill", {})
     ids, mat, cats, idf_of = _job_skill_index(store, neo4j)
@@ -215,16 +213,23 @@ def job_url(job_id: str | None) -> str | None:
 FEW_SKILLS = 3   # 2026-11-19: 인식된 스킬이 이보다 적으면 안내 (1~2개는 비슷한 점수 공고가 수백 건이라 순위가 불안정)
 
 
-def _skill_note(n_skills: int, cat: str | None) -> str | None:
-    """인식된 스킬 수가 적을 때 직군 선택·스킬 추가를 권하는 안내. 순위는 바꾸지 않는다."""
+def _skill_note(n_skills: int, cat: str | None, unrecognized: list[str] = ()) -> str | None:
+    """인식 못 한 입력과, 인식된 스킬 수가 적을 때 직군 선택·스킬 추가를 권하는 안내. 순위는 바꾸지 않는다.
+    2026-11-20: 인식 못 한 입력 이름을 함께 알림 (이전에는 말없이 빠졌음)."""
+    parts = [f"인식하지 못해 제외한 스킬: {', '.join(unrecognized)}."] if unrecognized else []
     if n_skills == 0:
-        return "입력한 스킬을 하나도 인식하지 못했습니다. 기술 이름(예: Python, React)을 입력해 보세요."
-    if n_skills >= FEW_SKILLS:
-        return None
-    if cat:
-        return f"인식된 스킬이 {n_skills}개뿐이라 순위가 정확하지 않을 수 있습니다. 스킬을 {FEW_SKILLS}개 이상 입력해 보세요."
-    return (f"인식된 스킬이 {n_skills}개뿐이라 맞는 공고를 고르기 어렵습니다. "
-            f"원하는 직군을 고르거나 스킬을 {FEW_SKILLS}개 이상 입력해 보세요.")
+        parts.append("인식된 스킬이 없습니다. 기술 이름(예: Python, React)을 입력해 보세요.")
+    elif n_skills < FEW_SKILLS and cat:
+        parts.append(f"인식된 스킬이 {n_skills}개뿐이라 순위가 정확하지 않을 수 있습니다. 스킬을 {FEW_SKILLS}개 이상 입력해 보세요.")
+    elif n_skills < FEW_SKILLS:
+        parts.append(f"인식된 스킬이 {n_skills}개뿐이라 맞는 공고를 고르기 어렵습니다. "
+                     f"원하는 직군을 고르거나 스킬을 {FEW_SKILLS}개 이상 입력해 보세요.")
+    return " ".join(parts) or None
+
+
+def _unrecognized(raw_skills: list[str], normalizer) -> list[str]:
+    """정규화 결과가 없는 입력 (빈 문자열 제외, 입력 순서·중복 제거)."""
+    return [s for s in dict.fromkeys(x.strip() for x in raw_skills) if s and not normalizer.normalize_skill_list([s])]
 
 
 def _dedup_reposts(jobs: list[dict]) -> list[dict]:
@@ -262,13 +267,6 @@ class GapRequest(BaseModel):
     job_id: str
 
 
-class MatchRealRequest(BaseModel):
-    """실공고 풀(한국 데이터)에서 추천. 학습 도메인 밖이라 inductive 추론."""
-    skills: list[str]
-    top_k: int = 10
-    source: str | None = None  # "wanted" | "saramin" | None(전체)
-
-
 # ── 엔드포인트 ───────────────────────────────────────────────────────────────
 
 @router.post("/match")
@@ -303,6 +301,7 @@ def match_jobs(
     """
     normalizer = get_normalizer()
     canonical = normalizer.normalize_skill_list(req.skills)
+    unrecognized = _unrecognized(req.skills, normalizer)
 
     user_set = set(canonical)
     cat = validate_job_category(req.category) if req.category else None
@@ -316,7 +315,7 @@ def match_jobs(
         jobs = _dedup_reposts(jobs)[:req.top_k]
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical,
                 "category_note": None if jobs else empty_note,
-                "skill_note": _skill_note(len(canonical), cat)}
+                "skill_note": _skill_note(len(canonical), cat, unrecognized), "unrecognized_skills": unrecognized}
 
     cold_min = get_cold_start_min_skills()
     if len(canonical) < cold_min or not store.ready:  # 기본 2: 평가 질의(보이는 기술 2개 이상)와 같은 경로
@@ -370,75 +369,10 @@ def match_jobs(
         "retrieval": "hyb_skill_mean+role_direction",   # 2026-10-22: HYB 스킬 mean-pool 후보 → 직무 방향성 재정렬
         "matched_skills": canonical,
         "category_note": category_note,
-        "skill_note": _skill_note(len(canonical), cat),
+        "skill_note": _skill_note(len(canonical), cat, unrecognized),
+        "unrecognized_skills": unrecognized,
         "trained": trained_flag,
         "warning": None if trained_flag else "임베딩이 mock(랜덤)입니다 — 추천 품질 보장 안 됨",
-    }
-
-
-@router.post("/match_real")
-def match_real_jobs(
-    req: MatchRealRequest,
-    store: Annotated[ModelStore, Depends(get_model_store)],
-    pool: Annotated[RealPoolStore, Depends(get_real_pool_store)],
-):
-    """
-    하이브리드 추천: 학습된 skill embedding 공간에서 실공고 풀과 매칭.
-
-    - 학습은 Kaggle로 했지만 추천 대상은 한국 실공고
-    - 유저 임베딩 = 학습 skill embedding의 mean pooling
-    - 공고 임베딩 = 부팅 시 동일 방식으로 미리 계산 (real_pool_store)
-    - 인덱스 없이 즉석 cosine top-K → 새 공고도 재학습 없이 추천 가능
-    """
-    if not store.ready:
-        raise HTTPException(status_code=503, detail="모델이 준비되지 않았습니다")
-    if not pool.ready:
-        raise HTTPException(
-            status_code=503,
-            detail="실공고 풀이 비어있습니다. data/real_pool/*.json 을 추가하세요.",
-        )
-
-    normalizer = get_normalizer()
-    canonical = normalizer.normalize_skill_list(req.skills)
-
-    # A2-5 수정: inline mean → 단일 헬퍼 통일
-    user_emb = store.encode_user_via_gnn(canonical)
-    if user_emb is None:
-        raise HTTPException(
-            status_code=422,
-            detail="입력 스킬이 학습 어휘와 매칭되지 않습니다",
-        )
-
-    results = pool.search(user_emb, top_k=req.top_k * 3)  # 후보 충분히 뽑고
-    # source 필터
-    if req.source:
-        results = [(j, s) for j, s in results if j.source == req.source]
-    results = results[: req.top_k]
-
-    user_set = set(canonical)
-    jobs_out = []
-    for job, sim in results:
-        job_set = set(job.canonical_skills)
-        jobs_out.append({
-            "job_id": job.job_id,
-            "title": job.title,
-            "company": job.company,
-            "source": job.source,
-            "url": job.url,
-            "location": job.location,
-            "salary_range": job.salary_range,
-            "job_skills": job.canonical_skills,
-            "similarity": round(sim, 4),
-            "match_count": len(user_set & job_set),
-            "missing_skills": list(job_set - user_set),
-        })
-
-    return {
-        "jobs": jobs_out,
-        "mode": "real_pool",
-        "trained": (store.meta.trained if store.meta else False),
-        "matched_skills": canonical,
-        "pool_size": len(pool.jobs),
     }
 
 
@@ -451,32 +385,18 @@ def gap_analysis(
     """
     기능 2: Gap Analysis
     missing = job_skills - user_skills
-    priority = category_freq(cf) × idf(전역 희소성)  — TF-IDF 형태
+    priority = category_freq(cf) × idf(희소성)  — TF-IDF 형태
+    2026-11-20: cf·idf 를 국내 공고(SERVICE_JOB_SOURCE, 필수+우대) 기준으로. 이전에는 Skill.cf_*(해외 6만 건으로 계산)와
+    전체 62,039건 IDF 라 국내 공고-스킬 쌍의 31%가 우선순위 0 (국내에만 있는 스킬은 순서가 사실상 무작위).
     """
     normalizer = get_normalizer()
     canonical = normalizer.normalize_skill_list(req.skills)
     user_set = set(canonical)
 
-    # 전체 공고 수 (IDF 분모용)
-    total_jobs = (neo4j.run("MATCH (j:Job) RETURN count(j) AS n").single() or {}).get("n", 0)
-
-    # 공고 스킬 + 카테고리 + 스킬별 전역 요구 빈도(skill_df) 조회
     result = neo4j.run(
         """
         MATCH (j:Job {job_id: $job_id})-[:REQUIRES|PREFERS]->(s:Skill)
-        OPTIONAL MATCH (s)<-[:REQUIRES|PREFERS]-(allj:Job)
-        WITH j, s, count(DISTINCT allj) AS skill_df
-        RETURN j.category AS category,
-               s.name AS skill,
-               s.importance_score AS importance,
-               skill_df,
-               s.cf_Backend AS cf_Backend,
-               s.cf_Frontend AS cf_Frontend,
-               s.cf_ML_AI AS cf_ML_AI,
-               s.cf_DevOps AS cf_DevOps,
-               s.cf_Data AS cf_Data,
-               s.cf_Mobile AS cf_Mobile,
-               s.cf_Security AS cf_Security
+        RETURN j.category AS category, s.name AS skill, s.importance_score AS importance
         """,
         job_id=req.job_id,
     )
@@ -485,19 +405,17 @@ def gap_analysis(
         raise HTTPException(status_code=404, detail="공고를 찾을 수 없습니다")
 
     category = rows[0]["category"]
-    cat_key = (
-        category_freq_property(category)
-        if category in ALLOWED_JOB_CATEGORIES
-        else f"cf_{str(category).replace('/', '_')}"
-    )
+    st = cached_gap_stats(neo4j, rels="REQUIRES|PREFERS")
+    n_cat = st.n_cat.get(category, 0)
+    cc = st.cat_count.get(category, {})
 
     missing = []
     for r in rows:
         if r["skill"] in user_set:
             continue
         importance = r["importance"] or 0.0
-        cat_freq = r.get(cat_key) or 0.0
-        idf = _idf(total_jobs, r.get("skill_df") or 0)
+        cat_freq = cc.get(r["skill"], 0) / n_cat if n_cat else 0.0
+        idf = _idf(st.n_all, st.all_count.get(r["skill"], 0))
         # TF-IDF 형태: 카테고리 내 빈도(cf) × 전역 희소성(idf).
         # 전역 빈도인 importance는 idf와 중복이라 곱에서 제외(빈도² 편향 방지).
         priority = cat_freq * idf

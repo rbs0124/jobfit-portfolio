@@ -24,18 +24,31 @@ class GapStats:
     cat_count: dict[str, dict[str, int]]  # 직군 → 기술 → 공고 수
 
 
-def load_gap_stats(neo4j, source: str = "wanted") -> GapStats:
-    """Neo4j 국내 공고의 REQUIRES 로 집계 (trends.kr_category_skill_freq 와 같은 기준)."""
+RELS = {"REQUIRES", "REQUIRES|PREFERS"}   # Cypher 에 문자열로 넣으므로 이 둘만 허용
+_CACHE: dict[str, GapStats] = {}
+
+
+def load_gap_stats(neo4j, source: str = "wanted", rels: str = "REQUIRES") -> GapStats:
+    """Neo4j 국내 공고로 집계. rels='REQUIRES' 는 trends.kr_category_skill_freq 와 같은 기준,
+    'REQUIRES|PREFERS' 는 공고 Gap 분석용(부족 스킬에 우대 스킬도 들어감)."""
+    assert rels in RELS, rels
     n_all = neo4j.run("MATCH (j:Job {source: $src}) RETURN count(j) AS n", src=source).single()["n"]
     all_count = {r["s"]: r["c"] for r in neo4j.run(
-        "MATCH (j:Job {source: $src})-[:REQUIRES]->(k:Skill) RETURN k.name AS s, count(DISTINCT j) AS c", src=source)}
+        f"MATCH (j:Job {{source: $src}})-[:{rels}]->(k:Skill) RETURN k.name AS s, count(DISTINCT j) AS c", src=source)}
     n_cat = {r["cat"]: r["n"] for r in neo4j.run(
         "MATCH (j:Job {source: $src}) RETURN j.category AS cat, count(j) AS n", src=source)}
     cat_count: dict[str, dict[str, int]] = {}
-    for r in neo4j.run("MATCH (j:Job {source: $src})-[:REQUIRES]->(k:Skill) "
+    for r in neo4j.run(f"MATCH (j:Job {{source: $src}})-[:{rels}]->(k:Skill) "
                        "RETURN j.category AS cat, k.name AS s, count(DISTINCT j) AS c", src=source):
         cat_count.setdefault(r["cat"], {})[r["s"]] = r["c"]
     return GapStats(n_all, all_count, n_cat, cat_count)
+
+
+def cached_gap_stats(neo4j, rels: str = "REQUIRES") -> GapStats:
+    """서비스용: 첫 요청 때 한 번 집계 (그래프·직군이 바뀌면 서버 재시작 — jobs._job_skill_index 와 같은 성질)."""
+    if rels not in _CACHE:
+        _CACHE[rels] = load_gap_stats(neo4j, rels=rels)
+    return _CACHE[rels]
 
 
 def lift(st: GapStats, cat: str, skill: str) -> float:

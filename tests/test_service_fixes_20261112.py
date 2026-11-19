@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 from src.api.routers import company, explain, jobs
-from src.scheduler import trends
 
 
 class Norm:
@@ -121,8 +120,31 @@ def test_service_aliases_only_when_enabled(tmp_path):
 def test_skill_note_for_few_skills():
     assert "직군을 고르거나" in jobs._skill_note(2, None)        # 직군 없음 → 직군·스킬 추가 권함
     assert "직군" not in jobs._skill_note(1, "Backend")         # 직군 있음 → 스킬 추가만
-    assert "인식하지 못했" in jobs._skill_note(0, None)
+    assert "인식된 스킬이 없습니다" in jobs._skill_note(0, None)
     assert jobs._skill_note(3, None) is None
+    # 2026-11-20: 인식 못 한 입력 이름을 알림 (스킬이 충분해도)
+    note = jobs._skill_note(3, None, ["포토샵", "축구"])
+    assert note.startswith("인식하지 못해 제외한 스킬: 포토샵, 축구.") and "개뿐" not in note
+
+
+def test_unrecognized_lists_dropped_inputs():
+    class N:
+        def normalize_skill_list(self, xs):
+            return [x for x in xs if x in {"Python", "파이썬"}]
+    assert jobs._unrecognized(["Python", " 포토샵 ", "", "포토샵", "파이썬"], N()) == ["포토샵"]
+
+
+def test_gap_priority_uses_domestic_stats(monkeypatch):
+    from src.common.roadmap_gap import GapStats
+    st = GapStats(n_all=100, all_count={"Kotlin": 10, "Go": 50}, n_cat={"Backend": 20},
+                  cat_count={"Backend": {"Kotlin": 8, "Go": 10}})
+    monkeypatch.setattr(jobs, "get_normalizer", lambda: Norm())
+    monkeypatch.setattr(jobs, "cached_gap_stats", lambda neo, rels: st)
+    rows = [{"category": "Backend", "skill": s, "importance": 1.0} for s in ("Java", "Kotlin", "Go", "국내전용")]
+    out = jobs.gap_analysis(jobs.GapRequest(skills=["Java"], job_id="wanted:1"), None, FakeNeo4j({"job_id": rows}))
+    pri = {m["skill"]: m for m in out["missing_skills"]}
+    assert abs(pri["Kotlin"]["category_freq"] - 0.4) < 1e-9 and pri["국내전용"]["priority_score"] == 0.0
+    assert [m["skill"] for m in out["missing_skills"]][:2] == ["Kotlin", "Go"]   # 0.4·idf(10) > 0.5·idf(50)
 
 
 def test_match_returns_skill_note(monkeypatch):
@@ -147,43 +169,21 @@ def test_explain_has_no_gnn_score(monkeypatch):
     assert out["matched_skills"] == ["Java"] and abs(out["jaccard_score"] - 0.5) < 1e-9
 
 
-class FakeDriver:
-    def __init__(self):
-        self.updates = []
-
-    def session(self):
-        drv = self
-
-        class S:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def run(self, query, **params):
-                if "UNWIND" in query:
-                    drv.updates.append(params["records"])
-                    return []
-                return [{"name": "Python"}, {"name": "Java"}]
-        return S()
+def test_roadmap_tasks_expire(monkeypatch):
+    import time
+    from src.api.routers import roadmap
+    old = roadmap.new_task()
+    roadmap._created[old] -= roadmap.TASK_TTL + 1          # 1시간 넘은 작업
+    new = roadmap.new_task()                               # 새 작업을 만들 때 오래된 것은 지워짐
+    assert old not in roadmap._jobs and roadmap._jobs[new] == {"status": "pending"}
+    assert time.time() - roadmap._created[new] < 5
 
 
-def test_trends_batch_updates_momentum_and_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(trends, "CACHE_PATH", tmp_path / "trends_cache.json")
-    trends._save_cache({"scores": {"Python": 49.0}})
-    monkeypatch.setattr(trends, "fetch_trends", lambda skills: {"Python": 59.0, "Java": 30.0})
-    drv = FakeDriver()
-    trends.run_trends_batch(drv)
-    mom = {r["name"]: r["momentum"] for r in drv.updates[0]}
-    assert abs(mom["Python"] - 0.2) < 1e-9 and mom["Java"] == 0.0   # (59-49)/(49+1), 이전 값 없으면 0
-    assert trends._load_cache()["scores"] == {"Python": 59.0, "Java": 30.0}
-
-
-def test_trends_batch_keeps_stale_cache_when_fetch_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(trends, "CACHE_PATH", tmp_path / "trends_cache.json")
-    trends._save_cache({"scores": {"Python": 49.0}})
-    monkeypatch.setattr(trends, "fetch_trends", lambda skills: {})
-    drv = FakeDriver()
-    trends.run_trends_batch(drv)
-    assert drv.updates == [] and trends._load_cache()["scores"] == {"Python": 49.0}
+def test_register_password_min_length():
+    import pytest
+    from pydantic import ValidationError
+    from src.api.models.user import RegisterRequest, LoginRequest
+    with pytest.raises(ValidationError):
+        RegisterRequest(email="a@example.com", password="short", name="a")
+    RegisterRequest(email="a@example.com", password="long-enough", name="a")
+    LoginRequest(email="a@example.com", password="x")      # 기존 계정 로그인은 길이 제한 없음

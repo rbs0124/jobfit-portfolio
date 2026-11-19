@@ -6,7 +6,6 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -54,21 +53,7 @@ async def lifespan(app: FastAPI):
     from src.api.deps import model_store
     model_store.load()
 
-    # Real Pool 빌드 — 한국 실공고 추천용 (있으면)
-    from src.api.real_pool import real_pool_store
-    if model_store.ready and model_store.skill_embeddings is not None:
-        try:
-            from src.phase1.skill_normalizer import SkillNormalizer
-            normalizer = SkillNormalizer.load()
-        except Exception as e:
-            logger.warning(f"SkillNormalizer 로드 실패 (real_pool): {e}")
-            normalizer = None
-        skill_to_idx = (model_store.node_id_map or {}).get("skill", {})
-        real_pool_store.build(
-            skill_embeddings_trained=model_store.skill_embeddings,
-            skill_to_idx=skill_to_idx,
-            normalizer=normalizer,
-        )
+    # 2026-11-20: Real Pool(/jobs/match_real)·pytrends 일 배치 제거 — 화면에서 쓰지 않음 (2026-11-07부터 추천은 Neo4j 국내 공고)
 
     # PostgreSQL 테이블 생성 (개발용 auto-create)
     try:
@@ -80,33 +65,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"PostgreSQL 연결 실패 (인증 기능 비활성화): {e}")
 
-    # APScheduler — pytrends 일 1회 배치
-    scheduler = BackgroundScheduler()
-    try:
-        from src.api.deps import get_neo4j_driver
-        from src.scheduler.trends import run_trends_batch
-        neo4j_driver = get_neo4j_driver()
-
-        scheduler.add_job(
-            run_trends_batch,
-            "cron",
-            hour=3,
-            minute=0,
-            args=[neo4j_driver],
-            id="trends_batch",
-        )
-        scheduler.start()
-        logger.info("pytrends 배치 스케줄러 시작 (매일 03:00)")
-        app.state.scheduler = scheduler
-    except Exception as e:
-        logger.warning(f"스케줄러 시작 실패: {e}")
-
     logger.info("JobFit API 준비 완료")
     yield
-
-    # ── 종료 시 ─────────────────────────────────────────────────────────
-    if hasattr(app.state, "scheduler"):
-        app.state.scheduler.shutdown()
     logger.info("JobFit API 종료")
 
 
@@ -168,7 +128,6 @@ app.include_router(explain_router)
 @app.get("/health")
 def health():
     from src.api.deps import model_store
-    from src.api.real_pool import real_pool_store
 
     meta = model_store.meta
     return {
@@ -182,9 +141,5 @@ def health():
             "n_jobs":   meta.n_jobs   if meta else None,
             "sources":  meta.sources  if meta else [],
             "issues":   model_store.meta_issues,
-        },
-        "real_pool": {
-            "ready": real_pool_store.ready,
-            "size":  len(real_pool_store.jobs),
         },
     }

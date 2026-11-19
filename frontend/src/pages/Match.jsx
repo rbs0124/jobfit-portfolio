@@ -26,6 +26,8 @@ export default function Match() {
   const [mode, setMode] = useState('')
   const [warning, setWarning] = useState('')
   const [note, setNote] = useState('') // 직군 필터 결과가 없거나 겹침이 적을 때 백엔드 안내 (category_note)
+  // 서버가 정규화한 내 스킬 (입력 '파이썬' → 'Python'). 공고 스킬과 비교할 때는 이 값을 쓴다
+  const [matchedSkills, setMatchedSkills] = useState([])
   const [searched, setSearched] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -69,6 +71,7 @@ export default function Match() {
     try {
       const { data } = await api.post('/jobs/match', { skills, category: category || null, top_k: 10 })
       setJobs(data.jobs || [])
+      setMatchedSkills(data.matched_skills || [])
       setMode(data.mode)
       setWarning(data.warning || '')
       setNote([data.skill_note, data.category_note].filter(Boolean).join(' '))
@@ -191,7 +194,7 @@ export default function Match() {
             {selected && (
               <DetailPanel
                 job={selected}
-                skills={skills}
+                skills={matchedSkills}
                 tab={tab}
                 onTab={(t) => select(selected.job_id, t)}
                 why={explain[selected.job_id]}

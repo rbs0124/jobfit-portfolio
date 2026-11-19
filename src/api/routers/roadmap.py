@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from src.api.deps import get_skill_normalizer, neo4j_session  # L2: 공유 캐시
 from src.api.routers.trends import kr_category_skill_freq
 from src.common.categories import validate_job_category
+from src.common.roadmap_gap import cached_gap_stats
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/roadmap", tags=["roadmap"])
@@ -30,6 +31,20 @@ router = APIRouter(prefix="/roadmap", tags=["roadmap"])
 # 운영 환경에서는 Celery + Redis 백엔드로 이관 필요 (REFACTORING_PROPOSAL Step 4).
 # 졸업작품 데모 환경에서는 `uvicorn --workers 1` 로 단일 워커 실행 권장.
 _jobs: dict[str, dict] = {}
+_created: dict[str, float] = {}
+TASK_TTL = 3600   # 2026-11-20: 만든 지 1시간 지난 작업은 새 작업을 만들 때 지움 (이전: 서버를 끌 때까지 계속 쌓임)
+
+
+def new_task() -> str:
+    """로드맵 작업 등록 (직군 로드맵·기업 분석 공용). 오래된 작업을 먼저 정리한다."""
+    import time
+    now = time.time()
+    for tid in [t for t, c in _created.items() if now - c > TASK_TTL]:
+        _jobs.pop(tid, None)
+        _created.pop(tid, None)
+    tid = str(uuid.uuid4())
+    _jobs[tid], _created[tid] = {"status": "pending"}, now
+    return tid
 
 _get_normalizer = get_skill_normalizer
 
@@ -51,33 +66,20 @@ def _build_roadmap(
     try:
         with driver.session() as session:
             # 1. Gap 스킬 조회
-            result = None
+            # 2026-11-20: 공고 지정·직군 미지정 경로도 국내 공고 등장 수 순 (이전: 해외 6만 건 기준 importance_score →
+            # Agile·C#·Angular 가 위로). 화면은 직군 지정(start_roadmap)·기업(gap 목록 전달) 경로만 쓴다.
+            owned = set(user_skills)
             if gap_skill_names is not None:  # v0.2: 빈 리스트(=부족 스킬 없음)를 '미지정'으로 오인하던 문제
                 gap_skills = list(gap_skill_names)[:20]
             elif target_job_id:
-                result = session.run(
-                    """
-                    MATCH (j:Job {job_id: $jid})-[:REQUIRES|PREFERS]->(s:Skill)
-                    WHERE NOT s.name IN $user_skills
-                    RETURN s.name AS skill, s.importance_score AS importance
-                    ORDER BY importance DESC
-                    """,
-                    jid=target_job_id, user_skills=user_skills,
-                )
+                st = cached_gap_stats(session, rels="REQUIRES|PREFERS")
+                names = [r["skill"] for r in session.run(
+                    "MATCH (j:Job {job_id: $jid})-[:REQUIRES|PREFERS]->(s:Skill) RETURN s.name AS skill", jid=target_job_id)]
+                gap_skills = sorted((s for s in set(names) if s not in owned),
+                                    key=lambda s: (-st.all_count.get(s, 0), s))[:20]
             else:
-                # 유저 스킬 기반 상위 Gap (전체 그래프에서 중요도 높은 미보유 스킬)
-                result = session.run(
-                    """
-                    MATCH (s:Skill)
-                    WHERE NOT s.name IN $user_skills
-                    RETURN s.name AS skill, s.importance_score AS importance
-                    ORDER BY importance DESC
-                    LIMIT 20
-                    """,
-                    user_skills=user_skills,
-                )
-            if result is not None:
-                gap_skills = [r["skill"] for r in result]
+                st = cached_gap_stats(session)
+                gap_skills = [s for s in sorted(st.all_count, key=lambda s: (-st.all_count[s], s)) if s not in owned][:20]
 
             if not gap_skills:
                 _jobs[job_id_key] = {
@@ -279,8 +281,7 @@ def start_roadmap(
         rows = kr_category_skill_freq(neo4j, validate_job_category(req.category), 20 + len(owned))
         gap = [r["skill"] for r in rows if r["skill"] not in owned][:20]
 
-    task_id = str(uuid.uuid4())
-    _jobs[task_id] = {"status": "pending"}
+    task_id = new_task()
 
     background_tasks.add_task(
         _build_roadmap,

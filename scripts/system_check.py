@@ -209,14 +209,6 @@ try:
     check("/trends/skills", r.status_code == 200,
           f"skills={len(r.json().get('skills', []))}")
 
-    r = requests.get(f"{BASE}/trends/rising", timeout=10)
-    check("/trends/rising", r.status_code == 200,
-          f"skills={len(r.json().get('skills', []))}")
-
-    r = requests.get(f"{BASE}/trends/clusters", timeout=10)
-    check("/trends/clusters", r.status_code == 200,
-          f"clusters={r.json().get('total_clusters')}")
-
     # company
     r = requests.get(f"{BASE}/company/list", timeout=10)
     check("/company/list", r.status_code == 200,

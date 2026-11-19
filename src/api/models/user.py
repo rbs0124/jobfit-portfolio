@@ -33,12 +33,12 @@ class UserSkillPresetORM(Base):
 
 
 # ── Pydantic 스키마 ──────────────────────────────────────────────────────────
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=8)   # 2026-11-20: 최소 길이 없던 문제 (로그인은 기존 계정 때문에 제한 없음)
     name: str
     skills: list[str] = []  # 초기 보유 스킬
     # Neo4j User.target_category — 동일 직군 사용자 풀 비교용

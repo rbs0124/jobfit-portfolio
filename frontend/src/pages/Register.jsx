@@ -10,7 +10,7 @@ import { useAuth } from '../context/AuthContext'
 const FIELDS = [
   { key: 'name', label: '이름 (닉네임)', type: 'text' },
   { key: 'email', label: '이메일', type: 'email' },
-  { key: 'password', label: '비밀번호', type: 'password' },
+  { key: 'password', label: '비밀번호', type: 'password', hint: '8자 이상', minLength: 8 },
 ]
 
 export default function Register() {
@@ -48,15 +48,18 @@ export default function Register() {
   return (
     <AuthShell tab="register" title="계정 만들기" sub="희망 직군과 보유 스킬은 나중에 마이페이지에서 바꿀 수 있습니다.">
       <form onSubmit={submit} className="space-y-4">
-        {FIELDS.map(({ key, label, type }) => (
+        {FIELDS.map(({ key, label, type, hint, minLength }) => (
           <div key={key}>
-            <label htmlFor={`reg-${key}`} className="label">{label}</label>
+            <label htmlFor={`reg-${key}`} className="label">
+              {label} {hint && <span className="font-normal text-muted">({hint})</span>}
+            </label>
             <input
               id={`reg-${key}`}
               type={type}
               className="field"
               value={form[key]}
               onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+              minLength={minLength}
               required
             />
           </div>

@@ -101,7 +101,7 @@ export default function Mentor() {
           break
         }
       }
-      if (!roadmap && !roadmapError) roadmapError = '로드맵 생성이 40초 안에 끝나지 않았습니다. 잠시 후 다시 시도하세요.'
+      if (!roadmap && !roadmapError) roadmapError = '로드맵 생성이 90초 안에 끝나지 않았습니다. 잠시 후 다시 시도하세요.'
       setLive((prev) => ({ ...prev, roadmap, roadmapError, step: 3 }))
     } catch (err) {
       setError(errorMessage(err))

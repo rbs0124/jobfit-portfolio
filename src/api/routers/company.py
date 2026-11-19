@@ -6,7 +6,6 @@
 """
 
 import logging
-import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -133,9 +132,8 @@ def analyze_company(
             })
 
     # 비동기 로드맵 생성
-    from src.api.routers.roadmap import _jobs, _build_roadmap
-    task_id = str(uuid.uuid4())
-    _jobs[task_id] = {"status": "pending"}
+    from src.api.routers.roadmap import _build_roadmap, new_task
+    task_id = new_task()
 
     gap_for_roadmap = [m["skill"] for m in missing[:20]]
 
