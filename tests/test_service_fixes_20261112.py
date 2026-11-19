@@ -81,6 +81,12 @@ def test_typo_like_only_for_typos():
         assert not _typo_like(a, b), (a, b)
 
 
+def test_dedup_reposts_keeps_first():
+    js = [{"job_id": "1", "company": "A", "title": "BE"}, {"job_id": "2", "company": "B", "title": "BE"},
+          {"job_id": "3", "company": "A", "title": "BE"}]
+    assert [j["job_id"] for j in jobs._dedup_reposts(js)] == ["1", "2"]
+
+
 def test_match_top_k_range():
     import pytest
     from pydantic import ValidationError

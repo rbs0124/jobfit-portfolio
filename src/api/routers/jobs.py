@@ -227,6 +227,18 @@ def _skill_note(n_skills: int, cat: str | None) -> str | None:
             f"원하는 직군을 고르거나 스킬을 {FEW_SKILLS}개 이상 입력해 보세요.")
 
 
+def _dedup_reposts(jobs: list[dict]) -> list[dict]:
+    """같은 회사·같은 제목(다시 올린 공고, 국내 8묶음 16건)은 순위가 높은 1건만. 순서 유지."""
+    seen: set[tuple] = set()
+    out = []
+    for j in jobs:
+        key = (j.get("company"), j.get("title"))
+        if key not in seen:
+            seen.add(key)
+            out.append(j)
+    return out
+
+
 def _enrich_job_match_fields(jobs: list[dict], user_set: set[str]) -> None:
     """jaccard·match_count·missing_skills를 각 공고 dict에 채움 (제자리 수정)."""
     for job in jobs:
@@ -298,9 +310,10 @@ def match_jobs(
     empty_note = f"'{cat}' 직군 공고 중 입력한 스킬과 겹치는 공고가 없습니다." if cat else None
 
     def cold_start_response():
-        jobs = _cold_start_fallback(canonical, neo4j, req.top_k, cat)
+        jobs = _cold_start_fallback(canonical, neo4j, req.top_k + 5, cat)   # 중복 제거 여유분
         _enrich_job_match_fields(jobs, user_set)
         jobs.sort(key=lambda x: x["jaccard"], reverse=True)
+        jobs = _dedup_reposts(jobs)[:req.top_k]
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical,
                 "category_note": None if jobs else empty_note,
                 "skill_note": _skill_note(len(canonical), cat)}
@@ -339,7 +352,7 @@ def match_jobs(
 
     # 2026-11-12: 상위 결과의 절반 이상이 겹치는 스킬 0개면 안내 (순위는 그대로)
     # 2026-11-19: 직군 없이도 안내 (Excel·PowerPoint 같은 입력은 직군 없이도 겹치는 공고가 거의 없음). 필드 이름은 호환 때문에 유지
-    top = jobs_data[:req.top_k]
+    top = _dedup_reposts(jobs_data)[:req.top_k]
     no_overlap = sum(1 for j in top if not j.get("match_count"))
     if not top:
         category_note = empty_note

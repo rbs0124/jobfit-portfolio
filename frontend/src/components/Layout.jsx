@@ -25,14 +25,15 @@ export default function Layout({ children }) {
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas md:h-screen md:flex-row md:overflow-hidden">
-      <aside className="flex flex-shrink-0 flex-col gap-6 border-b border-line bg-surface px-4 py-6 md:w-60 md:border-b-0 md:border-r">
+      {/* 2026-11-19: 휴대폰 폭에서는 로고·로그아웃 한 줄 + 메뉴 가로 스크롤 한 줄 (세로로 쌓이면 내용 전에 약 400px 차지). md 이상은 기존 세로 사이드바 */}
+      <aside className="flex flex-shrink-0 flex-row flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-3 md:w-60 md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:border-b-0 md:border-r md:py-6">
         <div className="flex items-center gap-2.5 px-2">
           <Activity className="text-brand" size={24} strokeWidth={2.2} aria-hidden="true" />
           <span className="text-[19px] font-bold tracking-tight">JobFit</span>
         </div>
 
         {user && (
-          <div className="flex items-center gap-3 rounded-xl bg-canvas p-3">
+          <div className="hidden items-center gap-3 rounded-xl bg-canvas p-3 md:flex">
             <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-brand text-[15px] font-bold text-white">
               {initial}
             </span>
@@ -43,13 +44,13 @@ export default function Layout({ children }) {
           </div>
         )}
 
-        <nav aria-label="주 메뉴" className="flex flex-col gap-1">
+        <nav aria-label="주 메뉴" className="order-last flex w-full gap-1 overflow-x-auto [scrollbar-width:none] md:order-none md:w-auto md:flex-col md:overflow-visible">
           {NAV.map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}
               className={({ isActive }) =>
-                `flex h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-medium transition-colors ${
+                `flex h-11 flex-shrink-0 items-center gap-3 whitespace-nowrap rounded-[10px] px-3 text-sm font-medium transition-colors ${
                   isActive ? 'bg-ink text-white' : 'text-body hover:bg-soft hover:text-ink'
                 }`
               }
@@ -63,7 +64,7 @@ export default function Layout({ children }) {
         <button
           type="button"
           onClick={handleLogout}
-          className="flex h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-medium text-muted transition-colors hover:bg-soft hover:text-ink md:mt-auto"
+          className="ml-auto flex h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-medium text-muted transition-colors hover:bg-soft hover:text-ink md:ml-0 md:mt-auto"
         >
           <LogOut size={18} strokeWidth={2} aria-hidden="true" />
           로그아웃
