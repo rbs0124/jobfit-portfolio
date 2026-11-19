@@ -21,8 +21,8 @@ function visColor(kind) {
   }
 }
 
-function edgeTitle(type, isWeak) {
-  if (isWeak) return '같은 공고·직무에서 자주 함께 적힌 스킬 (참고용 연결)'
+function edgeTitle(type, isWeak, count) {
+  if (isWeak) return `같은 직군의 비슷한 국내 공고 ${count ?? ''}건에서 함께 요구 (참고용 연결)`
   if (type === 'REQUIRES') return '이 공고가 요구하거나 우대하는 스킬'
   return `관계: ${type}`
 }
@@ -80,7 +80,7 @@ export default function GraphModal({ jobId, skills, preloaded, onClose }) {
         id: `e-${i}`,
         from: e.from,
         to: e.to,
-        title: edgeTitle(e.type, isWeak),
+        title: edgeTitle(e.type, isWeak, e.count),
         color: { color: isWeak ? '#c2c9d3' : '#9db3ee', highlight: isWeak ? '#8c95a3' : '#2b59d9' },
         width: isWeak ? 1 : 1.5,
         dashes: isWeak,

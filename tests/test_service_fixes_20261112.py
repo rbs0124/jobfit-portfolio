@@ -164,7 +164,7 @@ def test_explain_has_no_gnn_score(monkeypatch):
     monkeypatch.setattr(explain, "_get_normalizer", lambda: Norm())
     rows = [{"title": "t", "category": "Backend", "skill": s, "weight": 1.0, "rel_type": "REQUIRES", "importance": 1.0}
             for s in ("Java", "Spring")]
-    out = explain.explain_job(explain.ExplainRequest(job_id="wanted:1", skills=["Java"]), FakeNeo4j({"REQUIRES|PREFERS": rows}))
+    out = explain.explain_job(explain.ExplainRequest(job_id="wanted:1", skills=["Java"]), FakeNeo4j({"hits": [], "REQUIRES|PREFERS": rows}))
     assert "gnn_score" not in out
     assert out["matched_skills"] == ["Java"] and abs(out["jaccard_score"] - 0.5) < 1e-9
 
@@ -208,3 +208,16 @@ def test_competitor_excludes_self_and_recording_accounts(monkeypatch):
     q, p = neo.calls[0]
     assert "u.user_id <> $me" in q and "STARTS WITH 'demo_'" in q and p["me"] == "me-1"
     assert out["source"] == "user_db" and out["sample_users"] == 6
+
+
+def test_related_edges_links_to_most_shared_job_skill():
+    """6번: 관련 스킬은 비슷한 공고에서 가장 많이 함께 나온 공고 스킬과 잇고, count = 그 둘이 함께 나온 공고 수."""
+    from src.api.routers.explain import _related_edges
+
+    class Neo:
+        def run(self, q, **kw):
+            assert kw["m"] == 2 and kw["cat"] == "Backend" and kw["jid"] == "j0"
+            return [{"dst": "Redis", "n": 3, "hits": [["Java", "Spring"], ["Java", "AWS"], ["Spring", "Java"]]}]
+
+    assert _related_edges(Neo(), "j0", "Backend", ["Java", "Spring", "AWS"]) == [
+        {"src": "Java", "dst": "Redis", "count": 3, "jobs": 3}]

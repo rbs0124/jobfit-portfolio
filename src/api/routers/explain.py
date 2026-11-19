@@ -4,7 +4,7 @@ Why 버튼: 추천 근거 서브그래프
 
 [의도된 설계 — A2-6, A7-2 한계 명시]
 본 모듈이 반환하는 것은 *post-hoc 그래프 컨텍스트* 다. 즉:
-  - Neo4j 의 (User skills)-(Job)-(Skill)-(CO_OCCURS Skill) 서브그래프를 수동 조립하여 보여줌.
+  - Neo4j 의 (User skills)-(Job)-(Skill) 과 비슷한 국내 공고에서 함께 요구된 스킬(_related_edges)을 수동 조립하여 보여줌.
   - 추천 모델(GraphSAGE)이 실제로 "어떤 경로에 attention 했는지" 와는 무관.
 GNNExplainer / Integrated Gradients 같은 model-faithful explanation 은 미구현.
 따라서 "왜 이 공고가 추천됐는가" 라는 사용자 질문에 대한 답은 모델 내부 동작이 아닌
@@ -13,17 +13,38 @@ GNNExplainer / Integrated Gradients 같은 model-faithful explanation 은 미구
 """
 
 import logging
+from collections import Counter
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from src.api.deps import get_skill_normalizer, neo4j_session
+from src.api.routers.jobs import SERVICE_JOB_SOURCE
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/explain", tags=["explain"])
 
 # L2: 공유 캐시 alias
 _get_normalizer = get_skill_normalizer
+
+
+def _related_edges(neo4j, job_id: str, category: str, skills: list[str], top: int = 10) -> list[dict]:
+    rows = neo4j.run(
+        """
+        MATCH (j:Job {source: $src, category: $cat})-[:REQUIRES|PREFERS]->(a:Skill)
+        WHERE a.name IN $sk AND j.job_id <> $jid
+        WITH j, collect(DISTINCT a.name) AS hit WHERE size(hit) >= $m
+        MATCH (j)-[:REQUIRES|PREFERS]->(b:Skill) WHERE NOT b.name IN $sk
+        WITH b.name AS dst, count(DISTINCT j) AS n, collect(hit) AS hits
+        RETURN dst, n, hits ORDER BY n DESC, dst LIMIT $top
+        """,
+        src=SERVICE_JOB_SOURCE, cat=category, sk=skills, jid=job_id, m=min(2, len(skills)), top=top,
+    )
+    out = []
+    for r in rows:
+        src, c = Counter(a for h in r["hits"] for a in h).most_common(1)[0]
+        out.append({"src": src, "dst": r["dst"], "count": c, "jobs": r["n"]})
+    return out
 
 
 class ExplainRequest(BaseModel):
@@ -40,7 +61,7 @@ def explain_job(
     Why 버튼: 왜 이 공고가 추천됐는가?
     1. 공고 요구 스킬 조회
     2. 유저 스킬과 교집합 (matched) / 차집합 (missing) 계산
-    3. CO_OCCURS 엣지로 연결된 주변 스킬 (2-hop Egocentric) 포함
+    3. 같은 직군 비슷한 국내 공고(스킬 2개 이상 겹침)에서 함께 요구된 스킬 상위 10개 포함
     4. vis-network 렌더링용 graph.nodes / graph.edges JSON 반환
     """
     normalizer = _get_normalizer()
@@ -68,18 +89,10 @@ def explain_job(
     matched = user_set & set(job_skills.keys())
     missing = set(job_skills.keys()) - user_set
 
-    # CO_OCCURS 1-hop (연결 강도 상위 10개만)
-    co_result = neo4j.run(
-        """
-        MATCH (a:Skill)-[r:CO_OCCURS]-(b:Skill)
-        WHERE a.name IN $skills
-        RETURN a.name AS src, b.name AS dst, r.count AS count
-        ORDER BY r.count DESC
-        LIMIT 30
-        """,
-        skills=list(job_skills.keys()),
-    )
-    co_edges = [dict(r) for r in co_result]
+    # 2026-11-20: 관련 스킬 = 같은 직군 국내 공고 중 이 공고 스킬이 2개 이상 겹치는 '비슷한 공고'에서 함께 요구된 스킬 상위 10개.
+    # 이전 CO_OCCURS(해외 6만 건 중심) 상위 30쌍은 백엔드 공고에 CSS·C++ 이 붙고, 같은 쌍을 양방향으로 두 번 셌다.
+    # 각 관련 스킬은 비슷한 공고에서 가장 많이 함께 나온 공고 스킬 하나와 잇는다. count = 그 둘이 함께 나온 공고 수.
+    co_edges = _related_edges(neo4j, req.job_id, job_category, list(job_skills.keys()))
 
     # vis-network용 노드/엣지 구성
     nodes = []
