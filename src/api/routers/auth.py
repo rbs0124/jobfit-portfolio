@@ -12,9 +12,7 @@ from sqlalchemy.orm import Session
 from src.api.auth import hash_password, verify_password, create_access_token
 from src.api.deps import (
     get_current_user,
-    get_model_store,
     get_pg_session,
-    ModelStore,
     neo4j_session,
 )
 from src.api.models.user import (
@@ -26,7 +24,6 @@ from src.api.models.user import (
     MeUpdateRequest,
 )
 from src.api.deps import get_skill_normalizer as get_normalizer  # L2: 공유 캐시
-from src.api.routers.skills import _recompute_user_emb
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -82,7 +79,6 @@ def _replace_user_skills_neo4j(uid: str, canonical: list[str], neo4j) -> None:
 def register(
     req: RegisterRequest,
     db: Annotated[Session, Depends(get_pg_session)],
-    store: Annotated[ModelStore, Depends(get_model_store)],
     neo4j=Depends(neo4j_session),
 ):
     tc = _coerce_target_category(req.target_category)
@@ -120,7 +116,6 @@ def register(
         )
         if canonical:
             _replace_user_skills_neo4j(user.user_id, canonical, neo4j)
-        _recompute_user_emb(user.user_id, neo4j, store)
     except Exception as e:
         logger.error(f"Neo4j 쓰기 실패, PostgreSQL 롤백: {e}", exc_info=True)
         db.delete(user)
@@ -193,7 +188,6 @@ def patch_me(
     req: MeUpdateRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_pg_session)],
-    store: Annotated[ModelStore, Depends(get_model_store)],
     neo4j=Depends(neo4j_session),
 ):
     uid = current_user["sub"]
@@ -240,7 +234,6 @@ def patch_me(
         canonical = normalizer.normalize_skill_list(sk) if sk else []
         try:
             _replace_user_skills_neo4j(uid, canonical, neo4j)
-            _recompute_user_emb(uid, neo4j, store)
         except Exception as e:
             logger.error("Neo4j skills 갱신 실패: %s", e)
             raise HTTPException(status_code=503, detail="skills 갱신 실패 (Neo4j)")

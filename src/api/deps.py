@@ -6,12 +6,10 @@ import json
 import logging
 import os
 import pickle
-from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Optional
 
 import numpy as np
-import torch
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from neo4j import GraphDatabase, Driver
@@ -26,7 +24,6 @@ from src.common.project_config import (
     get_processed_dir,
 )
 from src.phase1.skill_normalizer import SkillNormalizer
-from src.phase4.model import JobFitGNN
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +41,6 @@ def get_skill_normalizer() -> SkillNormalizer:
     if _skill_normalizer is None:
         _skill_normalizer = SkillNormalizer.load().use_service_aliases()
     return _skill_normalizer
-
-
-def reload_skill_normalizer() -> SkillNormalizer:
-    """L2: 모든 라우터가 동일 캐시 참조하므로 이 한 번의 None화로 전체 reload."""
-    global _skill_normalizer
-    _skill_normalizer = None
-    return get_skill_normalizer()
 
 
 # ── Neo4j ────────────────────────────────────────────────────────────────────
@@ -100,9 +90,10 @@ def get_pg_session() -> Session:
 
 # ── GNN 모델 + 임베딩 ─────────────────────────────────────────────────────────
 class ModelStore:
-    """앱 시작 시 1회 로드, 이후 재사용"""
+    """앱 시작 시 1회 로드, 이후 재사용.
+    서비스는 학습된 GNN 의 출력(스킬 임베딩)만 쓴다 — weights.pt 로 모델을 다시 만들지 않는다
+    (2026-11-20: 만들던 모델은 아무도 읽지 않는 User.embedding 계산에만 쓰여서 삭제)."""
     def __init__(self):
-        self.model: Optional[JobFitGNN] = None
         self.job_embeddings: Optional[np.ndarray] = None
         self.skill_embeddings: Optional[np.ndarray] = None
         # A1-2 wiring: train-only embedding (C4 차단용 평가 전용)
@@ -121,12 +112,8 @@ class ModelStore:
     def load(self):
         self.job_skill_index = None  # 모델이 바뀌면 스킬 임베딩도 바뀜 → 재계산
         paths = get_gnn_artifact_paths()
-        weights_path = paths["weights"]
         config_path = paths["model_config"]
 
-        if not weights_path.exists():
-            logger.warning("GNN weights 없음 (%s) — GNN 서빙 비활성화", weights_path)
-            return
         # v0.2: weights.pt 만 있고 임베딩/노드맵이 없는 상태(새로 clone 한 직후 등)에서 부팅이 FileNotFoundError 로
         #       죽던 문제 → 필수 산출물이 하나라도 없으면 GNN 비활성(콜드스타트 폴백)으로 계속 기동
         missing = [k for k in ("embeddings", "skill_embeddings", "node_id_map", "model_config") if not paths[k].exists()]
@@ -189,81 +176,11 @@ class ModelStore:
                 "Phase4 (또는 run_phase4_mock) 재실행 권장."
             )
 
-        state = torch.load(weights_path, map_location="cpu")
-        n_clusters = self.model_config.get("n_clusters", 16)
-
-        # 동적 dim 추론 — E2 이후 skill_feat이 SBERT(384) + importance + cluster = 386d.
-        # 하드코딩 384는 RuntimeError(state_dict shape mismatch)를 발생시킨다.
-        # 우선순위: weights.pt 안의 *_proj.weight 입력 차원 → model_config → fallback
-        # ─ except Exception: pass 는 silent fail 이 아니라 의도된 fallback chain:
-        #   (1) state_dict 키가 없거나 weights.pt 가 이전 형식이면 skip → (2) model_config 시도 → (3) hardcoded default.
-        #   세 단계 모두 실패하면 아래 load_state_dict 에서 명시적 RuntimeError + logger.error 로 차단.
-        skill_dim_inferred = None
-        try:
-            w = state["model"]["skill_proj.weight"]
-            skill_dim_inferred = int(w.shape[1])
-        except Exception:
-            pass  # fallback chain — model_config.skill_feat_dim 또는 386 사용
-        skill_dim = skill_dim_inferred or self.model_config.get("skill_feat_dim") or 386
-        job_dim_inferred = None
-        try:
-            w = state["model"]["job_proj.weight"]
-            job_dim_inferred = int(w.shape[1])
-        except Exception:
-            pass  # fallback chain
-        company_dim_inferred = None
-        try:
-            w = state["model"]["company_proj.weight"]
-            company_dim_inferred = int(w.shape[1])
-        except Exception:
-            pass  # fallback chain
-
-        self.model = JobFitGNN(
-            skill_dim=skill_dim,
-            job_dim=job_dim_inferred or 128,
-            company_dim=company_dim_inferred or (25 + n_clusters),
-            hidden_dim=self.model_config.get("gnn_hidden_dim", 256),
-            output_dim=self.model_config.get("gnn_output_dim", 128),
-            # 2026-10-07: residual 구조로 학습된 weights 는 skip 층을 가짐 → 자동 감지 (aggr 는 파라미터에 영향 없음)
-            residual=any(k.startswith("skip.") for k in state["model"]),
-        )
-        try:
-            self.model.load_state_dict(state["model"])
-        except RuntimeError as e:
-            logger.error(
-                "GNN state_dict load 실패 — 학습 시 차원과 불일치. "
-                "Phase 4 재학습 또는 weights.pt 갱신 필요. detail=%s", e
-            )
-            self.model = None
-            return
-        self.model.eval()
-        logger.info(f"GNN 모델 로드 완료: job_emb={self.job_embeddings.shape}")
+        logger.info(f"학습된 스킬 임베딩 로드 완료: skill_emb={self.skill_embeddings.shape}")
 
     @property
     def ready(self) -> bool:
-        return self.model is not None and self.job_embeddings is not None
-
-    # ── A1+A2+D1 정리: GNN 런타임 사용 경로 ──────────────────────────────────
-    # encode_user_via_gnn 는 self.model.encode_user(skill_embs) 를 호출하지만,
-    # encode_user 본문은 SAGEConv 가 아니라 mean(dim=0) — 즉 호출 chain 만 통일됨.
-    # 실제 runtime GraphSAGE forward 토글(use_gnn=True 라우터 옵션) 은 현재 미구현. REFACTORING_PROPOSAL Step 2.
-    #         "GNN으로 사전 학습된 임베딩을 caching하여 사용" 으로 정직하게 표기.
-    def encode_user_via_gnn(self, user_skill_names: list[str]) -> "np.ndarray | None":
-        """
-        D7: user 표현을 model.encode_user() 로 계산. 현재는 mean-pool 근사이지만,
-        encode_user 구현을 SAGEConv 호출로 확장해도 호출처는 동일하게 유지된다.
-        skill_embeddings (캐싱된 GNN 출력)을 입력으로 사용.
-        """
-        if self.skill_embeddings is None or self.model is None:
-            return None
-        skill_to_idx = (self.node_id_map or {}).get("skill", {})
-        idxs = [skill_to_idx[s] for s in user_skill_names if s in skill_to_idx]
-        if not idxs:
-            return None
-        embs = torch.tensor(self.skill_embeddings[idxs], dtype=torch.float)
-        with torch.no_grad():
-            u = self.model.encode_user(embs)  # 진짜 호출 — encode_user 더 이상 dead 아님
-        return u.numpy()
+        return self.skill_embeddings is not None and self.node_id_map is not None
 
 
 model_store = ModelStore()

@@ -414,7 +414,7 @@ def rebuild_cooccurs_from_requires(driver: Driver, batch: int = 400) -> None:
     Neo4j에 이미 있는 (Job)-[:REQUIRES]->(Skill)만으로 CO_OCCURS 재생성.
     동일 공고에서 함께 요구된 스킬 쌍을 세어 적재한다 (Phase2 load_cooccurs_edges와 동일 의미).
 
-    bulk_seed_demo_graph 등 DataFrame 없이 그래프만 채운 뒤 Why(/explain) · GDS용으로 필요.
+    DataFrame 없이 그래프만 채운 뒤 Why(/explain) · GDS용으로 필요.
     """
     from itertools import combinations
 
