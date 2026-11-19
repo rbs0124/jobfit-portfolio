@@ -19,10 +19,13 @@ def unit_rows(arr: np.ndarray) -> np.ndarray:
     return arr / (np.linalg.norm(arr, axis=1, keepdims=True) + 1e-9)
 
 
-def skill_mean(unit_skill_arr: np.ndarray, skill_to_idx: dict[str, int], names: Iterable[str]) -> np.ndarray | None:
-    """unit_rows 로 정규화된 스킬 임베딩에서 names 의 mean-pool (L2 정규화). 매핑되는 스킬이 없으면 None."""
-    idx = [skill_to_idx[s] for s in names if s in skill_to_idx]
-    if not idx:
+def skill_mean(unit_skill_arr: np.ndarray, skill_to_idx: dict[str, int], names: Iterable[str],
+               weights: dict[str, float] | None = None) -> np.ndarray | None:
+    """unit_rows 로 정규화된 스킬 임베딩에서 names 의 mean-pool (L2 정규화). 매핑되는 스킬이 없으면 None.
+    weights: 스킬별 가중치 (없으면 1). 2026-11-19 서비스 질의의 희소성(IDF) 가중 — scripts/eval_rank_tweaks.py 안 B."""
+    names = [s for s in names if s in skill_to_idx]
+    if not names:
         return None
-    v = unit_skill_arr[idx].mean(axis=0)
+    w = np.array([weights.get(s, 1.0) if weights else 1.0 for s in names], dtype=unit_skill_arr.dtype)
+    v = (w[:, None] * unit_skill_arr[[skill_to_idx[s] for s in names]]).sum(axis=0)
     return v / (np.linalg.norm(v) + 1e-9)

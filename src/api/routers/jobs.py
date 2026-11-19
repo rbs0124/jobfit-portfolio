@@ -6,11 +6,12 @@
 
 import logging
 import math
-from typing import Annotated
+from collections import Counter
+from typing import Annotated, Callable
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.api.deps import (
     get_model_store,
@@ -78,7 +79,7 @@ def _hyb_unit(store: ModelStore) -> np.ndarray:
 _HYB_CACHE: dict[int, np.ndarray] = {}
 
 
-def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray, np.ndarray]:
+def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray, np.ndarray, Callable[[str], float]]:
     """그래프 전체 공고의 '스킬 임베딩 mean-pool' 행렬 (첫 요청 때 1회 계산 후 store 에 캐시).
     서빙용 skill_embeddings 사용 (평가는 train-only — C4).
     2026-10-22: 공고 스킬은 REQUIRES 만 (평가와 같음 — 우대 스킬은 정답·검색 집합에서 제외), 스킬 벡터는 HYB.
@@ -91,17 +92,21 @@ def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray, n
             "RETURN j.job_id AS job_id, j.category AS category, collect(DISTINCT s.name) AS skills ORDER BY job_id",
             src=SERVICE_JOB_SOURCE,
         )
-        ids, vecs, cats = [], [], []
+        ids, vecs, cats, df = [], [], [], Counter()
         for r in rows:
+            df.update(r["skills"])
             v = skill_mean(unit, s2i, r["skills"])
             if v is not None:
                 ids.append(r["job_id"])
                 vecs.append(v)
                 cats.append(r["category"] or "")
+        # 2026-11-19: 질의 희소성 가중용 IDF (N = 국내 공고 전체, df = REQUIRES 기준 — 평가 eval_rank_tweaks.py 와 같은 정의)
+        n_all = neo4j.run("MATCH (j:Job {source: $src}) RETURN count(j) AS n", src=SERVICE_JOB_SOURCE).single()["n"]
         store.job_skill_index = (
             ids,
             np.stack(vecs) if vecs else np.empty((0, unit.shape[1])),
             np.array(cats, dtype=object),
+            lambda s: _idf(n_all, df.get(s, 0)),
         )
         logger.info(f"공고 스킬 mean-pool 인덱스 생성: {len(ids)}건")
     return store.job_skill_index
@@ -120,10 +125,12 @@ def _skillmean_candidates(
     real_pool(실공고) 매칭과 같은 방식. "런타임 GraphSAGE message passing" 아님 — offline GNN 스킬 임베딩 + online vector.
     """
     s2i = store.node_id_map.get("skill", {})
-    u = skill_mean(_hyb_unit(store), s2i, user_skills)
+    ids, mat, cats, idf_of = _job_skill_index(store, neo4j)
+    # 2026-11-19: 질의 = 희소성(IDF) 가중 평균 (Python·Linux 같은 흔한 스킬이 방향을 지배하지 않게).
+    # 사후 탐색 비교 B 채택 — Wrong@10 .166→.156, 3/3 seed 유의 (paper/KR_SETS_EVAL_PREREG_20261022.md 9절, results/kr_sets_tweaks/)
+    u = skill_mean(_hyb_unit(store), s2i, user_skills, weights={s: idf_of(s) for s in user_skills})
     if u is None:
         return []
-    ids, mat, cats = _job_skill_index(store, neo4j)
     if not ids:
         return []
     sims = mat @ u
@@ -140,24 +147,27 @@ def _minmax(x: np.ndarray) -> np.ndarray:
     return (x - lo) / (hi - lo) if hi > lo else np.zeros_like(x)
 
 
-def _role_direction_rerank(user_skills: list[str], cands: list[tuple[str, float]], neo4j) -> dict[str, tuple[float, float]]:
+def _role_direction_rerank(user_skills: list[str], cands: list[tuple[str, float]], neo4j,
+                           weights: dict[str, float] | None = None) -> dict[str, tuple[float, float]]:
     """
     2026-10-22 RD(직무 방향성) 재정렬 — 평가 S2 HYB_sm+RD 와 같은 식 (scripts/eval_kr_sets.py with_rd).
       p(r|q) = mean_{s∈q} share(r, s)   ← Neo4j (Role)-[:NEEDS {relation:'used'}]->(Skill), 국내 base 공고로 집계
+      2026-11-19: weights 가 있으면 가중 평균 Σ w_s·share / Σ w_s (IDF, scripts/eval_rank_tweaks.py 안 B)
       공고 적합도 = max_{r ∈ 공고 직무} p(r|q)   (직무 라벨 없는 공고 = 0)
       최종 = 0.5·minmax(cosine) + 0.5·minmax(적합도)   (후보 50개 안에서)
     반환: job_id → (최종 점수, 적합도)
     2026-11-07부터 후보는 국내 공고(SERVICE_JOB_SOURCE)뿐이며, base 1,913건 중 3건만 직무 라벨이 없다(적합도 0).
     """
     ids = [j for j, _ in cands]
+    w = {s: (weights or {}).get(s, 1.0) for s in user_skills}
     rows = neo4j.run(
         """
         MATCH (r:Role)-[e:NEEDS {relation: 'used'}]->(s:Skill) WHERE s.name IN $skills
-        WITH r, sum(e.share) / $n AS p
+        WITH r, sum(e.share * $w[s.name]) / $tw AS p
         MATCH (j:Job)-[:HAS_ROLE]->(r) WHERE j.job_id IN $ids
         RETURN j.job_id AS job_id, max(p) AS fit
         """,
-        skills=user_skills, n=float(len(user_skills)), ids=ids,
+        skills=user_skills, w=w, tw=float(sum(w.values())), ids=ids,
     )
     fit_of = {r["job_id"]: float(r["fit"]) for r in rows}
     fit = np.array([fit_of.get(j, 0.0) for j in ids])
@@ -171,16 +181,18 @@ def _cold_start_fallback(user_skills: list[str], neo4j, top_k: int = 10, categor
 
     A7 정정: 이전 docstring은 "GDS nodeSimilarity"라 적었으나 실제 구현은 GDS 미사용.
     REQUIRES 엣지에서 사용자 스킬과 겹치는 수(count(DISTINCT hit)) 기준 단순 overlap Cypher.
+    2026-11-19: 자르기 전에 '겹치는 수 많은 순 → 공고 스킬 수 적은 순(= Jaccard 높은 순)'으로 정렬.
+    (이전: 겹치는 수 → job_id 순으로 자른 뒤 Jaccard 정렬 → 스킬 1개면 수백 건 중 번호 작은 10건이 나왔음)
     """
     result = neo4j.run(
         """
         MATCH (j:Job {source: $src})-[:REQUIRES|PREFERS]->(hit:Skill)
         WHERE hit.name IN $skills AND ($cat IS NULL OR j.category = $cat)
         WITH j, count(DISTINCT hit) AS overlap
-        ORDER BY overlap DESC, j.job_id
-        LIMIT $k
         MATCH (j)-[:REQUIRES|PREFERS]->(sk:Skill)
-        WITH j, collect(DISTINCT sk.name) AS job_skills
+        WITH j, overlap, collect(DISTINCT sk.name) AS job_skills
+        ORDER BY overlap DESC, size(job_skills), j.job_id
+        LIMIT $k
         RETURN j.job_id AS job_id, j.title AS title,
                j.category AS category, j.company AS company,
                job_skills
@@ -200,6 +212,21 @@ def job_url(job_id: str | None) -> str | None:
     return f"https://www.wanted.co.kr/wd/{num}" if src == SERVICE_JOB_SOURCE and num.isdigit() else None
 
 
+FEW_SKILLS = 3   # 2026-11-19: 인식된 스킬이 이보다 적으면 안내 (1~2개는 비슷한 점수 공고가 수백 건이라 순위가 불안정)
+
+
+def _skill_note(n_skills: int, cat: str | None) -> str | None:
+    """인식된 스킬 수가 적을 때 직군 선택·스킬 추가를 권하는 안내. 순위는 바꾸지 않는다."""
+    if n_skills == 0:
+        return "입력한 스킬을 하나도 인식하지 못했습니다. 기술 이름(예: Python, React)을 입력해 보세요."
+    if n_skills >= FEW_SKILLS:
+        return None
+    if cat:
+        return f"인식된 스킬이 {n_skills}개뿐이라 순위가 정확하지 않을 수 있습니다. 스킬을 {FEW_SKILLS}개 이상 입력해 보세요."
+    return (f"인식된 스킬이 {n_skills}개뿐이라 맞는 공고를 고르기 어렵습니다. "
+            f"원하는 직군을 고르거나 스킬을 {FEW_SKILLS}개 이상 입력해 보세요.")
+
+
 def _enrich_job_match_fields(jobs: list[dict], user_set: set[str]) -> None:
     """jaccard·match_count·missing_skills를 각 공고 dict에 채움 (제자리 수정)."""
     for job in jobs:
@@ -215,7 +242,7 @@ def _enrich_job_match_fields(jobs: list[dict], user_set: set[str]) -> None:
 class MatchRequest(BaseModel):
     skills: list[str]
     category: str | None = None
-    top_k: int = 10
+    top_k: int = Field(10, ge=1, le=50)   # 2026-11-19: 후보가 50개라 그 이상은 의미 없음 (-1 → 49개 나오던 문제)
 
 
 class GapRequest(BaseModel):
@@ -275,7 +302,8 @@ def match_jobs(
         _enrich_job_match_fields(jobs, user_set)
         jobs.sort(key=lambda x: x["jaccard"], reverse=True)
         return {"jobs": jobs, "mode": "cold_start", "matched_skills": canonical,
-                "category_note": None if jobs else empty_note}
+                "category_note": None if jobs else empty_note,
+                "skill_note": _skill_note(len(canonical), cat)}
 
     cold_min = get_cold_start_min_skills()
     if len(canonical) < cold_min or not store.ready:  # 기본 2: 평가 질의(보이는 기술 2개 이상)와 같은 경로
@@ -301,20 +329,22 @@ def match_jobs(
     _enrich_job_match_fields(jobs_data, user_set)
 
     # RD 재랭킹 (Exploit). 동점은 job_id 오름차순 (평가 rank 와 같은 규칙)
-    rd = _role_direction_rerank(canonical, cands, neo4j)
+    idf_of = _job_skill_index(store, neo4j)[3]   # 캐시됨
+    rd = _role_direction_rerank(canonical, cands, neo4j, weights={s: idf_of(s) for s in canonical})
     sim = dict(cands)   # 1단계 기술 벡터 코사인 (화면 표시용, 2026-11-12 gnn_score 대체)
     for j in jobs_data:
         j["score"], j["role_fit"] = rd.get(j["job_id"], (0.0, 0.0))
         j["sim"] = sim.get(j["job_id"])
     jobs_data.sort(key=lambda x: (-x["score"], x["job_id"]))
 
-    # 2026-11-12: 직군 필터 안에서는 결과가 늘 채워지므로, 상위 결과의 절반 이상이 겹치는 스킬 0개면 안내 (순위는 그대로)
+    # 2026-11-12: 상위 결과의 절반 이상이 겹치는 스킬 0개면 안내 (순위는 그대로)
+    # 2026-11-19: 직군 없이도 안내 (Excel·PowerPoint 같은 입력은 직군 없이도 겹치는 공고가 거의 없음). 필드 이름은 호환 때문에 유지
     top = jobs_data[:req.top_k]
     no_overlap = sum(1 for j in top if not j.get("match_count"))
     if not top:
         category_note = empty_note
-    elif cat and no_overlap * 2 >= len(top):
-        category_note = (f"'{cat}' 직군 공고 중 입력한 스킬과 겹치는 공고가 적습니다 "
+    elif no_overlap * 2 >= len(top):
+        category_note = (f"{f'{cat!r} 직군 ' if cat else ''}공고 중 입력한 스킬과 겹치는 공고가 적습니다 "
                          f"({len(top)}개 중 {no_overlap}개는 겹치는 스킬 없음). 관련성이 낮을 수 있습니다.")
     else:
         category_note = None
@@ -327,6 +357,7 @@ def match_jobs(
         "retrieval": "hyb_skill_mean+role_direction",   # 2026-10-22: HYB 스킬 mean-pool 후보 → 직무 방향성 재정렬
         "matched_skills": canonical,
         "category_note": category_note,
+        "skill_note": _skill_note(len(canonical), cat),
         "trained": trained_flag,
         "warning": None if trained_flag else "임베딩이 mock(랜덤)입니다 — 추천 품질 보장 안 됨",
     }

@@ -71,7 +71,7 @@ export default function Match() {
       setJobs(data.jobs || [])
       setMode(data.mode)
       setWarning(data.warning || '')
-      setNote(data.category_note || '')
+      setNote([data.skill_note, data.category_note].filter(Boolean).join(' '))
       setSearched(true)
       if (data.jobs?.length) {
         setSelectedId(data.jobs[0].job_id)

@@ -31,7 +31,8 @@ def _match(monkeypatch, job_skills, category):
     monkeypatch.setattr(jobs, "get_normalizer", lambda: Norm())
     monkeypatch.setattr(jobs, "get_cold_start_min_skills", lambda: 2)
     monkeypatch.setattr(jobs, "_skillmean_candidates", lambda *a, **k: [(j, 0.9 - 0.1 * n) for n, j in enumerate(ids)])
-    monkeypatch.setattr(jobs, "_role_direction_rerank", lambda s, cands, neo: {j: (1.0 - 0.1 * n, 0.3) for n, (j, _) in enumerate(cands)})
+    monkeypatch.setattr(jobs, "_role_direction_rerank", lambda s, cands, neo, **k: {j: (1.0 - 0.1 * n, 0.3) for n, (j, _) in enumerate(cands)})
+    monkeypatch.setattr(jobs, "_job_skill_index", lambda store, neo: ([], None, None, lambda s: 1.0))
     rows = [{"job_id": j, "title": "t", "category": category or "Backend", "company": "c", "salary_range": None, "job_skills": sk}
             for j, sk in zip(ids, job_skills)]
     store = SimpleNamespace(ready=True, meta=SimpleNamespace(trained=True))
@@ -53,9 +54,74 @@ def test_match_category_note_when_half_have_no_overlap(monkeypatch):
     assert len(out["jobs"]) == 4   # 안내만 붙이고 결과는 그대로
 
 
-def test_match_no_note_without_category(monkeypatch):
+def test_match_low_overlap_note_without_category(monkeypatch):
+    # 2026-11-19: 직군 없이도 겹침이 적으면 안내 (이전엔 None)
     out = _match(monkeypatch, [["Go"], ["Rust"]], None)
-    assert out["category_note"] is None
+    assert out["category_note"].startswith("공고 중") and "2개 중 2개" in out["category_note"]
+    assert _match(monkeypatch, [["React"], ["TypeScript"], ["Go"]], None)["category_note"] is None   # 절반 미만이면 없음
+
+
+def test_skill_mean_weights():
+    import numpy as np
+    from src.common.skill_vectors import skill_mean
+    unit = np.array([[1.0, 0.0], [0.0, 1.0]])
+    s2i = {"Python": 0, "SIEM": 1}
+    plain = skill_mean(unit, s2i, ["Python", "SIEM", "모름"])
+    assert np.allclose(plain, [2 ** -0.5, 2 ** -0.5])                     # 가중치 없으면 기존 평균 그대로
+    w = skill_mean(unit, s2i, ["Python", "SIEM"], weights={"Python": 1.0, "SIEM": 3.0})
+    assert w[1] > w[0] and abs(np.linalg.norm(w) - 1) < 1e-6                # 희소 스킬 쪽으로 기움
+    assert jobs._idf(1913, 800) < jobs._idf(1913, 20)                        # 흔한 스킬일수록 작음
+
+
+def test_typo_like_only_for_typos():
+    from src.phase1.skill_normalizer import _typo_like
+    assert _typo_like("kubernets", "Kubernetes") and _typo_like("LLM Ops", "LLMOps") and _typo_like("tensorflw", "TensorFlow")
+    for a, b in [("Communication", "RF communication"), ("Threat Intelligence", "Market intelligence"),
+                 ("Burp", "URP"), ("Computer Vision Engineer", "Computer Engineering")]:
+        assert not _typo_like(a, b), (a, b)
+
+
+def test_match_top_k_range():
+    import pytest
+    from pydantic import ValidationError
+    for bad in (0, -1, 51):
+        with pytest.raises(ValidationError):
+            jobs.MatchRequest(skills=["Java"], top_k=bad)
+
+
+def test_cold_start_orders_before_limit():
+    neo = FakeNeo4j({"overlap": []})
+    jobs._cold_start_fallback(["Python"], neo, 10)
+    q = neo.calls[0][0]
+    assert q.index("ORDER BY overlap DESC, size(job_skills)") < q.index("LIMIT $k")
+
+
+def test_service_aliases_only_when_enabled(tmp_path):
+    import json
+    from src.phase1.skill_normalizer import SkillNormalizer
+    p = tmp_path / "a.json"
+    p.write_text(json.dumps({"aliases": {"모의해킹": "Penetration Testing"}, "ignore": ["communication"],
+                             "related": {"Penetration Testing": ["Burp Suite"]}}), encoding="utf-8")
+    n = SkillNormalizer()
+    n.canonical_skills = ["Penetration Testing", "Burp Suite", "RF communication"]
+    assert n.normalize_skill_list(["모의해킹"]) == []            # 평가 쪽(기본 상태)은 그대로
+    assert n.normalize_skill_list(["Communication"]) == ["RF communication"]
+    n.use_service_aliases(p)
+    assert n.normalize_skill_list(["모의해킹", "Communication"]) == ["Penetration Testing"]
+    assert n.suggest_skills("모의해킹") == ["Penetration Testing", "Burp Suite"]
+    assert n.suggest_skills("모의") == ["Penetration Testing"]     # 별칭 접두어
+
+
+def test_skill_note_for_few_skills():
+    assert "직군을 고르거나" in jobs._skill_note(2, None)        # 직군 없음 → 직군·스킬 추가 권함
+    assert "직군" not in jobs._skill_note(1, "Backend")         # 직군 있음 → 스킬 추가만
+    assert "인식하지 못했" in jobs._skill_note(0, None)
+    assert jobs._skill_note(3, None) is None
+
+
+def test_match_returns_skill_note(monkeypatch):
+    out = _match(monkeypatch, [["React"], ["TypeScript"]], None)   # 요청 스킬 2개
+    assert "2개뿐" in out["skill_note"] and len(out["jobs"]) == 2  # 안내만 붙이고 결과는 그대로
 
 
 def test_company_list_excludes_pseudo_company():

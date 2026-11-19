@@ -82,6 +82,18 @@ def _similarity_ratio(a: str, b: str) -> float:
         return 0.0
     return 2 * len(bg_a & bg_b) / (len(bg_a) + len(bg_b))
 
+def _typo_like(a: str, b: str) -> bool:
+    """2026-11-19 서비스 입력용: 퍼지 매칭을 '오타'로 볼 수 있을 때만 허용.
+    단어 수가 같고, 단어마다 첫 글자가 같고 철자 유사도 ≥ .8.
+    막는 예: Communication→RF communication(단어 추가), Threat Intelligence→Market intelligence(다른 단어), Burp→URP(첫 글자)."""
+    from difflib import SequenceMatcher
+    wa, wb = re.findall(r"[a-z0-9가-힣+#]+", a.lower()), re.findall(r"[a-z0-9가-힣+#]+", b.lower())
+    if wa and "".join(wa) == "".join(wb):   # 띄어쓰기·기호만 다름 ('LLM Ops' → 'LLMOps')
+        return True
+    return len(wa) == len(wb) > 0 and all(
+        x[0] == y[0] and SequenceMatcher(None, x, y).ratio() >= 0.8 for x, y in zip(wa, wb))
+
+
 # ── Regex whitelist: 대소문자/변형 혼동 방지 ──────────────────────────────
 # (pattern, canonical_name)
 REGEX_WHITELIST: list[tuple[re.Pattern, str]] = [
@@ -158,6 +170,22 @@ class SkillNormalizer:
         self.canonical_skills: list[str] = []
         self.canonical_embeddings: Optional[np.ndarray] = None
         self.skill_map: dict[str, str] = {}  # raw → canonical
+        # 서비스 입력 전용 (use_service_aliases 로만 켬 — 평가 쪽 정규화기는 빈 상태라 동작 그대로)
+        self.service_aliases: dict[str, str] = {}
+        self.related: dict[str, list[str]] = {}
+        self.ignore: set[str] = set()
+        self.strict_fuzzy = False   # 서비스 입력: 퍼지 매칭을 오타 수준(_typo_like)으로만
+
+    def use_service_aliases(self, path: Path = CONFIG_DIR / "service_skill_aliases.json") -> "SkillNormalizer":
+        """2026-11-19: 한국어 보안 용어 별칭·자동완성 연관 스킬·소프트스킬 무시 목록 (API 서버만 호출)."""
+        if path.exists():
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            self.service_aliases = {k.lower(): v for k, v in data.get("aliases", {}).items()}
+            self.related = data.get("related", {})
+            self.ignore = {s.lower() for s in data.get("ignore", [])}
+        self.strict_fuzzy = True
+        return self
 
     def _get_model(self):
         if self._model is None:
@@ -256,7 +284,13 @@ class SkillNormalizer:
                 result.append(canonical)
         return result
 
-    def _normalize_one(self, skill: str) -> Optional[str]:
+    def _normalize_one(self, skill: str, fuzzy: bool = True) -> Optional[str]:
+        # 0. 서비스 입력 전용: 소프트스킬 무시, 한국어 보안 용어 등 별칭 (기본 비어 있음)
+        key = skill.strip().lower()
+        if key in self.ignore:
+            return None
+        if key in self.service_aliases:
+            return self.service_aliases[key]
         # 1. 한글/축약어 alias
         mapped = apply_alias(skill)
         if mapped:
@@ -279,28 +313,36 @@ class SkillNormalizer:
         hit = lower_map.get(skill.lower())
         if hit:
             return hit
-        # 4. Fuzzy 매칭 (canonical_skills 전체 대상)
-        fuzzy = _fuzzy_match(skill, self.canonical_skills, threshold=0.72)
-        if fuzzy:
-            logger.debug(f"Fuzzy 매칭: '{skill}' → '{fuzzy}'")
-            return fuzzy
-        return None
+        # 4. Fuzzy 매칭 (canonical_skills 전체 대상). fuzzy=False 는 자동완성 정렬용 (오타 추정은 맨 앞에 두지 않음)
+        hit = _fuzzy_match(skill, self.canonical_skills, threshold=0.72) if fuzzy else None
+        if hit and self.strict_fuzzy and not _typo_like(skill, hit):
+            logger.debug(f"Fuzzy 매칭 거절(오타 아님): '{skill}' → '{hit}'")
+            hit = None
+        if hit:
+            logger.debug(f"Fuzzy 매칭: '{skill}' → '{hit}'")
+        return hit
 
     def suggest_skills(self, query: str, top_n: int = 5) -> list[str]:
         """자동완성용: query와 유사한 canonical 스킬 상위 N개 반환."""
         if not query or not self.canonical_skills:
             return []
-        # 1. alias/whitelist 먼저
+        # 1. alias/whitelist 먼저 (+ 서비스 연관 스킬: 국내 공고에 실제 붙는 이름)
         exact = self._normalize_one(query)
         if exact:
-            return [exact]
-        # 2. prefix 매칭
-        q_lower = query.lower()
+            return list(dict.fromkeys([exact] + self.related.get(exact, [])))[:top_n]
+        # 2. prefix 매칭 (별칭 키 접두어 포함 — '모의' → Penetration Testing)
+        q_lower = query.strip().lower()
+        if not q_lower:
+            return []
+        canon_set = set(self.canonical_skills)
+        alias_hits = [v for k, v in {**_ALIASES, **self.service_aliases}.items()
+                      if k.startswith(q_lower) and v in canon_set]
         prefix_matches = [s for s in self.canonical_skills if s.lower().startswith(q_lower)]
         # 3. 포함 매칭
         contains_matches = [s for s in self.canonical_skills
                            if q_lower in s.lower() and s not in prefix_matches]
-        candidates = (prefix_matches + contains_matches)[:top_n]
+        candidates = [s for s in dict.fromkeys(alias_hits + prefix_matches + contains_matches)
+                      if s.lower() not in self.ignore][:top_n]
         if candidates:
             return candidates
         # 4. fuzzy

@@ -98,14 +98,36 @@ def reload_normalizer():
         raise HTTPException(status_code=500, detail=f"SkillNormalizer 재로드 실패: {e}")
 
 
+_KR_SKILL_FREQ: dict[str, int] = {}   # 국내 공고에 붙은 스킬 → 공고 수 (첫 요청 때 1회, 재시작 전까지 고정)
+
+
+def _kr_skill_freq(neo4j) -> dict[str, int]:
+    if not _KR_SKILL_FREQ:
+        from src.api.routers.jobs import SERVICE_JOB_SOURCE
+        rows = neo4j.run(
+            "MATCH (j:Job {source: $src})-[:REQUIRES|PREFERS]->(s:Skill) RETURN s.name AS name, count(DISTINCT j) AS n",
+            src=SERVICE_JOB_SOURCE,
+        )
+        _KR_SKILL_FREQ.update({r["name"]: r["n"] for r in rows})
+    return _KR_SKILL_FREQ
+
+
 @router.get("/suggest")
-def suggest_skills(q: str = "", top_n: int = 6):
-    """자동완성: 입력 쿼리와 유사한 canonical 스킬 제안."""
+def suggest_skills(q: str = "", top_n: int = 6, neo4j=Depends(neo4j_session)):
+    """자동완성: 입력 쿼리와 유사한 canonical 스킬 제안.
+    2026-11-19: 국내 공고에 실제 붙는 스킬을 앞으로 (추천 대상이 국내 공고뿐이라 그 이름으로 넣어야 결과가 맞음).
+    입력과 정확히 일치한 스킬은 맨 앞 유지."""
     if not q or len(q) < 1:
         return {"suggestions": []}
     normalizer = get_normalizer()
-    suggestions = normalizer.suggest_skills(q, top_n=top_n)
-    return {"suggestions": suggestions, "query": q}
+    exact = normalizer._normalize_one(q, fuzzy=False)   # 별칭·사전 일치만 맨 앞 (오타 추정 'Burp'→'URP' 는 제외)
+    freq = _kr_skill_freq(neo4j)
+    ql = q.strip().lower()
+    # 국내 공고 스킬 이름도 접두어 검색 (Burp Suite 처럼 표준 목록 밖 국내 스킬은 기존 검색에 안 잡힘)
+    kr_prefix = [s for s in freq if s.lower().startswith(ql) and s.lower() not in normalizer.ignore]
+    cands = list(dict.fromkeys(normalizer.suggest_skills(q, top_n=top_n * 3) + kr_prefix))
+    cands.sort(key=lambda s: (s != exact, -freq.get(s, 0)))   # 정확 일치 → 국내 공고 많은 순 → 국내에 없는 스킬
+    return {"suggestions": cands[:top_n], "query": q}
 
 
 @router.post("/normalize")
