@@ -86,30 +86,18 @@ def _build_roadmap(
                 }
                 return
 
-            # 2. Gap 스킬 서브그래프의 PREREQUISITE 엣지 조회
-            prereq_result = session.run(
-                """
-                MATCH (a:Skill)-[r:PREREQUISITE]->(b:Skill)
-                WHERE a.name IN $gap AND b.name IN $gap
-                AND (r.parallel IS NULL OR r.parallel = false)
-                RETURN a.name AS src, b.name AS dst,
-                       r.confidence AS confidence, r.source AS source
-                """,
-                gap=gap_skills,
-            )
-            edge_info = {(r["src"], r["dst"]): (r["confidence"], r["source"]) for r in prereq_result}
-            edges = list(edge_info)
+        # 2. 선수 관계 — 2026-11-19: Neo4j PREREQUISITE(공고 동시출현 통계, 흔한 기술이 늘 앞에 옴) 대신
+        #    로드맵 전용 config/roadmap_prereq.csv (언어→프레임워크·개념→도구, 사람이 정리 + Wikidata 대조).
+        #    GNN 학습용 PREREQUISITE 는 그대로. docs/ROADMAP_PLAN_20261119.md 2절
+        gap_set = set(gap_skills)
+        edge_info = {(a, b): v for (a, b), v in _roadmap_prereq().items() if a in gap_set and b in gap_set}
 
-        # 3. 위상 정렬 (사이클 제외됨 — parallel:true는 이미 필터링)
+        # 3. 위상 정렬. 선수 관계가 없는 기술끼리는 부족 기술 목록 순서(그 직군 공고에서 많이 요구되는 순) — CSV 는 사이클 없음(테스트)
         G = nx.DiGraph()
         G.add_nodes_from(gap_skills)
-        G.add_edges_from(edges)
-
-        try:
-            ordered = list(nx.topological_sort(G))
-        except nx.NetworkXUnfeasible:
-            # 사이클 발생 시 DFS 순서 fallback
-            ordered = list(nx.dfs_preorder_nodes(G))
+        G.add_edges_from(edge_info)
+        pos = {s: i for i, s in enumerate(gap_skills)}
+        ordered = list(nx.lexicographical_topological_sort(G, key=pos.get))
 
         # 4. LLM(NVIDIA API) — 순서 설명 생성
         steps = []
@@ -154,23 +142,32 @@ def _generate_explanation(
         _llm_tips(ordered_skills, user_skills, job_id) or _fallback_tips(ordered_skills, user_skills))
 
 
+_PREREQ_CACHE: dict[tuple[str, str], tuple[str, str]] = {}
+
+
+def _roadmap_prereq() -> dict[tuple[str, str], tuple[str, str]]:
+    """config/roadmap_prereq.csv → {(앞, 뒤): (이유, 출처)}. 처음 한 번 읽음."""
+    if not _PREREQ_CACHE:
+        import csv
+        from src.common.project_config import PROJECT_ROOT
+        with open(PROJECT_ROOT / "config" / "roadmap_prereq.csv", encoding="utf-8") as f:
+            _PREREQ_CACHE.update({(r["before"], r["after"]): (r["reason"], r["source"]) for r in csv.DictReader(f)})
+    return _PREREQ_CACHE
+
+
 def _order_reason(ordered_skills: list[str], steps: list[dict], edge_info: dict) -> str:
-    """순서 요약·왜 이 순서인가 규칙 문장. 선행 관계마다 가장 강한 근거 하나를 공고 동시출현 비율로 적는다."""
+    """순서 요약·왜 이 순서인가 규칙 문장. 선행 관계마다 관계 목록의 이유를 적는다."""
     chain = " → ".join(ordered_skills[:8]) + (" …" if len(ordered_skills) > 8 else "")
     lines = ["순서 요약", f"{chain} (총 {len(ordered_skills)}개, 이미 가진 스킬은 제외)", "", "왜 이 순서인가",
-             "선행 관계는 채용 공고에서 두 기술이 함께 요구되는 통계로 정했습니다. 실제 학습 의존성과 다를 수 있습니다."]
+             "선행 관계는 기술 사이의 의존(언어 → 그 언어의 프레임워크, 개념 → 그 개념의 도구 등)을 정리한 목록으로 정했습니다. "
+             "목록에 관계가 없는 기술끼리는 선후 근거가 없어, 그 직군 공고에서 많이 요구되는 순서로 두었습니다."]
     reasons = []
     for st in steps:
         skill, pre = st.get("skill"), st.get("prerequisites") or []
-        if not pre:
-            continue
-        best = max(pre, key=lambda p: edge_info.get((p, skill), (0, ""))[0] or 0)
-        conf, src = edge_info.get((best, skill), (None, None))
-        if src == "cooccurrence" and conf:
-            reasons.append(f"- {skill}: {best} 다음 ({skill} 요구 공고의 {conf:.0%}가 {best}도 요구)")
-        else:
-            reasons.append(f"- {skill}: {', '.join(pre)} 다음")
-    lines += reasons[:6] or ["- 이번 기술들 사이에는 선행 관계가 없어 부족 기술 목록 순서를 따랐습니다."]
+        for p in pre:
+            why = (edge_info.get((p, skill)) or ("", ""))[0]
+            reasons.append(f"- {skill}: {p} 다음" + (f" ({why})" if why else ""))
+    lines += reasons[:6] or ["- 이번 기술들 사이에는 선행 관계가 없어 많이 요구되는 순서를 따랐습니다."]
     return "\n".join(lines)
 
 

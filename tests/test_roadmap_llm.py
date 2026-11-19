@@ -12,20 +12,35 @@ ORDER = ["Java", "Spring Boot", "Node.js"]
 STEPS = [{"step": 1, "skill": "Java", "prerequisites": []},
          {"step": 2, "skill": "Spring Boot", "prerequisites": ["Java"]},
          {"step": 3, "skill": "Node.js", "prerequisites": ["Java"]}]
-EDGES = {("Java", "Spring Boot"): (0.6243, "cooccurrence"), ("Java", "Node.js"): (0.5, "llm")}
+# 2026-11-19: 선수 관계 = config/roadmap_prereq.csv (이유, 출처)
+EDGES = {("Java", "Spring Boot"): ("Spring Boot는 Java 프레임워크", "manual+wikidata"), ("Java", "Node.js"): ("", "manual")}
 
 
 def _explain():
     return roadmap._generate_explanation(ORDER, ["Python"], None, STEPS, EDGES)
 
 
-def test_reason_is_rule_based_with_cooccurrence_ratio(monkeypatch):
+def test_reason_is_rule_based_with_relation_reason(monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     out = _explain()
     assert out.startswith("순서 요약\nJava → Spring Boot → Node.js (총 3개")
-    assert "- Spring Boot: Java 다음 (Spring Boot 요구 공고의 62%가 Java도 요구)" in out
-    assert "- Node.js: Java 다음" in out and "50%" not in out   # 통계가 아닌(보강) 관계는 비율 없이
+    assert "- Spring Boot: Java 다음 (Spring Boot는 Java 프레임워크)" in out
+    assert "- Node.js: Java 다음\n" in out + "\n"                 # 이유가 비면 괄호 없이
+    assert "함께 요구되는 통계" not in out                          # 동시출현 통계를 선수 근거로 쓰지 않음
     assert "학습 방법" in out and "Python" in out              # 키 없으면 학습 팁도 규칙 문장
+
+
+def test_roadmap_prereq_csv_is_acyclic_and_orders_by_list():
+    import networkx as nx
+    rel = roadmap._roadmap_prereq()
+    assert len(rel) >= 90 and nx.is_directed_acyclic_graph(nx.DiGraph(list(rel)))
+    assert ("JavaScript", "React") in rel and ("Java", "TypeScript") not in rel and ("Python", "AWS") not in rel
+    gap = ["React", "AWS", "JavaScript", "Python"]            # 관계 없는 것끼리는 목록 순서
+    g = nx.DiGraph()
+    g.add_nodes_from(gap)
+    g.add_edges_from(e for e in rel if e[0] in gap and e[1] in gap)
+    assert list(nx.lexicographical_topological_sort(g, key={s: i for i, s in enumerate(gap)}.get)) == \
+        ["AWS", "JavaScript", "React", "Python"]
 
 
 def test_llm_writes_only_tips_with_fixed_seed(monkeypatch):
@@ -52,4 +67,4 @@ def test_timeout_uses_rule_tips(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: time.sleep(1))
     t = time.time()
     out = _explain()
-    assert time.time() - t < 0.9 and "학습 방법" in out and "62%" in out
+    assert time.time() - t < 0.9 and "학습 방법" in out and "Java 프레임워크" in out
