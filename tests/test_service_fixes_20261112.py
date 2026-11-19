@@ -33,7 +33,7 @@ def _match(monkeypatch, job_skills, category):
     monkeypatch.setattr(jobs, "_skillmean_candidates", lambda *a, **k: [(j, 0.9 - 0.1 * n) for n, j in enumerate(ids)])
     monkeypatch.setattr(jobs, "_role_direction_rerank", lambda s, cands, neo, **k: {j: (1.0 - 0.1 * n, 0.3) for n, (j, _) in enumerate(cands)})
     monkeypatch.setattr(jobs, "_job_skill_index", lambda store, neo: ([], None, None, lambda s: 1.0))
-    rows = [{"job_id": j, "title": "t", "category": category or "Backend", "company": "c", "salary_range": None, "job_skills": sk}
+    rows = [{"job_id": j, "title": f"t{j}", "category": category or "Backend", "company": "c", "salary_range": None, "job_skills": sk}
             for j, sk in zip(ids, job_skills)]
     store = SimpleNamespace(ready=True, meta=SimpleNamespace(trained=True))
     req = jobs.MatchRequest(skills=["React", "TypeScript"], category=category, top_k=10)
