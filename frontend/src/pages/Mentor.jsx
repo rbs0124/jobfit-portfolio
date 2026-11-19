@@ -267,7 +267,8 @@ export default function Mentor() {
 
           {live.step >= 2 && (
             <Section id="trend" title="직군 트렌드"
-              sub={`국내 ${category} 공고에서 자주 요구되는 스킬입니다. 점수 = 중요도 × 직군 내 빈도를 최고값 기준 100으로 맞춘 값입니다.`}>
+              sub={`${category} 직군에서 중심이 되는 스킬입니다.`}
+              help={`국내 ${category} 공고의 요구 비율에, 국내·해외(인도·미국 등) 공고 6.2만 건에서 그 스킬이 다른 스킬과 함께 쓰이는 정도(중심도)를 곱한 점수입니다. 최고값을 100으로 맞췄습니다. 요구 비율 순위는 '② 공고 시장'에 있습니다.`}>
               {trendRows.length === 0 ? (
                 <p className="text-sm text-muted">트렌드 데이터가 없습니다.</p>
               ) : (
@@ -361,11 +362,23 @@ function Metric({ label, value, sub, tone = 'text-ink' }) {
   )
 }
 
-function Section({ id, title, sub, children }) {
+function Section({ id, title, sub, help, children }) {
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="card scroll-mt-20 space-y-5 p-7">
       <div>
-        <h2 id={`${id}-title`} className="text-xl font-bold">{title}</h2>
+        <div className="flex items-center gap-2">
+          <h2 id={`${id}-title`} className="text-xl font-bold">{title}</h2>
+          {help && (
+            <span className="group relative">
+              <button type="button" aria-label="점수 설명" aria-describedby={`${id}-help`}
+                className="flex h-5 w-5 items-center justify-center rounded-full border border-muted text-xs font-bold text-muted hover:text-body focus:text-body">?</button>
+              <span id={`${id}-help`} role="tooltip"
+                className="pointer-events-none invisible absolute left-0 top-7 z-10 w-72 rounded-lg bg-body p-3 text-xs leading-relaxed text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+                {help}
+              </span>
+            </span>
+          )}
+        </div>
         {sub && <p className="mt-1.5 text-sm leading-relaxed text-muted">{sub}</p>}
       </div>
       {children}
