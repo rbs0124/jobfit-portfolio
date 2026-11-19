@@ -10,7 +10,7 @@ import { formatApiError } from '../utils/apiError'
 import { categoryLabel } from '../categories'
 
 const FIRST_PAGE = 5
-// 중요도는 원값(수천 단위), 우선순위는 0~1 → 크기에 맞춰 표시
+// 우선순위 점수 표시 (100 이상이면 정수, 아니면 소수 둘째 자리)
 const fmt = (v) => {
   const n = Number(v)
   if (!Number.isFinite(n)) return '—'
@@ -410,7 +410,8 @@ function GapView({ data }) {
           <div className="flex justify-between gap-3 text-sm">
             <span className="font-semibold">{i + 1}. {r.skill}</span>
             <span className="text-muted">
-              중요도 {fmt(r.importance_score)} · 우선순위 {fmt(r.priority_score)}
+              {/* 2026-11-20: 해외 포함 그래프 연결 수(중요도 62,277 등) 대신 국내 직군 공고 중 요구 비율 */}
+              이 직군 공고의 {Math.round((Number(r.category_freq) || 0) * 100)}%가 요구 · 우선순위 {fmt(r.priority_score)}
             </span>
           </div>
           <div className="bar-track">

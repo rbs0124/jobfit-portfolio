@@ -7,7 +7,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel
 
 from src.api.deps import get_skill_normalizer, neo4j_session  # L2: 공유 캐시
@@ -50,44 +50,58 @@ class CompetitorRequest(BaseModel):
     category: str  # ML/AI, Backend, Frontend, DevOps, Data, Mobile, Security
 
 
+def _requester_id(authorization: str | None) -> str:
+    """로그인했으면 요청자 user_id (토큰이 없거나 틀리면 빈 문자열 — 이 기능은 로그인 없이도 쓸 수 있다)."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return ""
+    from src.api.auth import decode_token
+    return (decode_token(authorization.split(" ", 1)[1].strip()) or {}).get("sub", "")
+
+
+# 2026-11-20: 동료 풀에서 빼는 사람 — 요청자 본인(분석 전에 프로필을 저장해서 자기 스킬이 '동료 보유율'에 섞였음),
+# scripts/demo_walkthrough.py 녹화용 임시 계정(demo_시각@example.com). 시연용 예시 지원자(u.sample, scripts/demo_seed.py)는 포함하고 수를 알린다.
+_PEER = "u.target_category = $cat AND u.user_id <> $me AND NOT coalesce(u.email, '') STARTS WITH 'demo_'"
+
+
 @router.post("/compare")
 def compare_competitors(
     req: CompetitorRequest,
     neo4j=Depends(neo4j_session),
+    authorization: str | None = Header(None),
 ):
     """
     기능 6: 경쟁자 비교
-    - 동일 직군 User들의 스킬 빈도 집계
+    - 동일 직군 User들의 스킬 빈도 집계 (본인·녹화용 임시 계정 제외)
     - 5명 미만 → 국내 해당 직군 공고 기반 시장 분포로 대체
     """
     cat = validate_job_category(req.category)
     normalizer = _get_normalizer()
     canonical = normalizer.normalize_skill_list(req.skills)
     user_set = set(canonical)
+    me = _requester_id(authorization)
 
-    count_result = neo4j.run(
-        """
-        MATCH (u:User)
-        WHERE u.target_category = $cat
-        RETURN count(u) AS cnt
+    rec = neo4j.run(
+        f"""
+        MATCH (u:User) WHERE {_PEER}
+        RETURN count(u) AS cnt, sum(CASE WHEN u.sample THEN 1 ELSE 0 END) AS sample
         """,
-        cat=cat,
-    )
-    user_count = (count_result.single() or {}).get("cnt", 0)
+        cat=cat, me=me,
+    ).single() or {}
+    user_count, sample_users = rec.get("cnt", 0) or 0, rec.get("sample", 0) or 0
 
     if user_count >= _MIN_USERS:
         # 동일 직군 사용자 스킬 빈도 집계
         result = neo4j.run(
-            """
+            f"""
             MATCH (u:User)-[:HAS_SKILL]->(s:Skill)
-            WHERE u.target_category = $cat
+            WHERE {_PEER}
             RETURN s.name AS skill,
                    count(u) AS user_count,
                    toFloat(count(u)) / $total AS frequency
             ORDER BY user_count DESC
             LIMIT 30
             """,
-            cat=cat, total=user_count,
+            cat=cat, me=me, total=user_count,
         )
         rows = [dict(r) for r in result]
         source = "user_db"
@@ -132,6 +146,7 @@ def compare_competitors(
         "category": cat,
         "source": source,
         "total_competitors": total_competitors,
+        "sample_users": sample_users if source == "user_db" else 0,
         "my_skills": list(user_set),
         "market_top_skills": my_rank_skills,
         "market_benchmark_skills": market_benchmark_skills,

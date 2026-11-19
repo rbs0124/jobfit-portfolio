@@ -187,3 +187,24 @@ def test_register_password_min_length():
         RegisterRequest(email="a@example.com", password="short", name="a")
     RegisterRequest(email="a@example.com", password="long-enough", name="a")
     LoginRequest(email="a@example.com", password="x")      # 기존 계정 로그인은 길이 제한 없음
+
+
+def test_competitor_excludes_self_and_recording_accounts(monkeypatch):
+    from src.api.routers import competitor
+    monkeypatch.setattr(competitor, "_get_normalizer", lambda: Norm())
+    monkeypatch.setattr(competitor, "_requester_id", lambda auth: "me-1" if auth else "")
+
+    class Neo(FakeNeo4j):
+        def run(self, query, **params):
+            self.calls.append((query, params))
+            if "count(u) AS cnt" in query:
+                return SimpleNamespace(single=lambda: {"cnt": 6, "sample": 6})
+            if "HAS_SKILL" in query:
+                return [{"skill": "Java", "user_count": 3, "frequency": 0.5}]
+            return []
+    neo = Neo({})
+    monkeypatch.setattr(competitor, "kr_category_skill_freq", lambda n, c, k: [])
+    out = competitor.compare_competitors(competitor.CompetitorRequest(skills=["Java"], category="Backend"), neo, "Bearer t")
+    q, p = neo.calls[0]
+    assert "u.user_id <> $me" in q and "STARTS WITH 'demo_'" in q and p["me"] == "me-1"
+    assert out["source"] == "user_db" and out["sample_users"] == 6
