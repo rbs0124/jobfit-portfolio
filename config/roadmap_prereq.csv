@@ -12,8 +12,8 @@ React,Zustand,manual,Zustand는 React 상태 관리 라이브러리
 React,TanStack Query,manual,TanStack Query는 React 등에서 서버 상태를 다루는 라이브러리
 Node.js,NestJS,manual,NestJS는 Node.js 서버 프레임워크
 TypeScript,NestJS,manual+wikidata,NestJS는 TypeScript로 작성하는 프레임워크
-Node.js,Vite,manual,Vite는 Node.js 위에서 도는 빌드 도구
-Node.js,Webpack,manual,Webpack은 Node.js 위에서 도는 번들러
+JavaScript,Vite,manual,Vite는 JavaScript 모듈을 묶는 빌드 도구
+JavaScript,Webpack,manual,Webpack은 JavaScript 모듈을 묶는 번들러
 Python,Django,manual+wikidata,Django는 Python 웹 프레임워크
 Python,FastAPI,manual+wikidata,FastAPI는 Python 웹 프레임워크
 Python,PyTorch,manual+wikidata,PyTorch는 Python 딥러닝 라이브러리
@@ -25,7 +25,7 @@ Python,Langchain,manual,LangChain은 Python(또는 JS) 라이브러리
 LLM,Langchain,manual,LangChain은 LLM 애플리케이션 프레임워크
 Langchain,LangGraph,manual,LangGraph는 LangChain 팀의 에이전트 그래프 라이브러리
 Java,Spring,manual,Spring은 Java 프레임워크
-Spring,Spring Boot,manual,Spring Boot는 Spring 설정을 줄인 도구
+Spring,Spring Boot,manual,Spring Boot는 Spring 위에서 설정을 자동화한 도구
 Java,Spring Boot,manual+wikidata,Spring Boot는 Java 프레임워크
 Java,JPA,manual,JPA는 Java 영속성 표준
 SQL,JPA,manual,JPA는 관계형 DB와 SQL 위에서 동작
@@ -50,9 +50,7 @@ SQL,Oracle,manual,Oracle은 SQL을 쓰는 관계형 DB
 SQL,AWS RDS,manual,RDS는 관리형 관계형 DB
 AWS,AWS RDS,manual,RDS는 AWS 서비스
 SQL,Bigquery,manual,BigQuery는 SQL로 질의하는 데이터 웨어하우스
-GCP,Bigquery,manual,BigQuery는 GCP 서비스
 SQL,Redshift,manual,Redshift는 SQL로 질의하는 데이터 웨어하우스
-AWS,Redshift,manual,Redshift는 AWS 서비스
 SQL,Snowflake,manual,Snowflake는 SQL로 질의하는 데이터 웨어하우스
 SQL,DBT,manual,dbt 모델은 SQL로 작성
 Apache Spark,Databricks,manual,Databricks는 Spark 기반 플랫폼
