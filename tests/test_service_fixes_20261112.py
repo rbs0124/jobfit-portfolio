@@ -221,3 +221,13 @@ def test_related_edges_links_to_most_shared_job_skill():
 
     assert _related_edges(Neo(), "j0", "Backend", ["Java", "Spring", "AWS"]) == [
         {"src": "Java", "dst": "Redis", "count": 3, "jobs": 3}]
+
+
+def test_df0_skill_weight_is_median_not_max():
+    """국내 공고에 없는 스킬은 가장 희소한 스킬(최대 IDF)이 아니라 중앙값 가중치를 받는다 (2026-11-21 안 E)."""
+    from collections import Counter
+    from src.api.routers import jobs
+    df = Counter({"Java": 5, "Python": 3, "Go": 1})   # 출현 9회
+    w = jobs._df0_weight(100, df)
+    assert w == sorted([jobs._idf(100, 5)] * 5 + [jobs._idf(100, 3)] * 3 + [jobs._idf(100, 1)])[4]
+    assert jobs._idf(100, 5) <= w < jobs._idf(100, 0)

@@ -45,6 +45,12 @@ def _idf(total_jobs: int, doc_freq: int) -> float:
     return math.log((1 + total_jobs) / (1 + max(doc_freq, 0))) + 1.0
 
 
+def _df0_weight(total_jobs: int, df: Counter) -> float:
+    """국내 공고에 없는 스킬(df=0)의 질의 가중치 = 국내 스킬 출현 기준 IDF 중앙값 (2026-11-21, 평가 안 E)."""
+    occ = sorted(_idf(total_jobs, c) for c in df.values() for _ in range(c))
+    return occ[len(occ) // 2] if occ else 1.0
+
+
 def _jaccard(set_a: set, set_b: set) -> float:
     if not set_a and not set_b:
         return 0.0
@@ -100,11 +106,14 @@ def _job_skill_index(store: ModelStore, neo4j) -> tuple[list[str], np.ndarray, n
                 cats.append(r["category"] or "")
         # 2026-11-19: 질의 희소성 가중용 IDF (N = 국내 공고 전체, df = REQUIRES 기준 — 평가 eval_rank_tweaks.py 와 같은 정의)
         n_all = neo4j.run("MATCH (j:Job {source: $src}) RETURN count(j) AS n", src=SERVICE_JOB_SOURCE).single()["n"]
+        # 2026-11-21: 국내 공고에 한 번도 없는 스킬(df=0)은 최대 IDF 대신 '국내 스킬 출현 기준 IDF 중앙값'
+        # (해외에만 있는 스킬 하나가 질의 방향을 좌우하던 문제, eval_rank_tweaks.py --oov 안 E)
+        df0_w = _df0_weight(n_all, df)
         store.job_skill_index = (
             ids,
             np.stack(vecs) if vecs else np.empty((0, unit.shape[1])),
             np.array(cats, dtype=object),
-            lambda s: _idf(n_all, df.get(s, 0)),
+            lambda s: _idf(n_all, df[s]) if df.get(s, 0) > 0 else df0_w,
         )
         logger.info(f"공고 스킬 mean-pool 인덱스 생성: {len(ids)}건")
     return store.job_skill_index

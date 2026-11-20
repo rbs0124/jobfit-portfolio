@@ -72,6 +72,46 @@ def make_method(space: E.SkillSpace, needs, pool, idf, use_idf: bool, use_overla
     return f
 
 
+def oov_capped_idf(idf, df: Counter):
+    """2026-11-21 안 E: 국내 공고에 한 번도 없는 스킬(df=0)은 최대 IDF 대신 '국내 공고 스킬 출현 기준 IDF 중앙값'.
+    (B 는 df=0 이면 가장 희소한 스킬로 보아 질의 방향을 그 스킬이 좌우함.)"""
+    occ = sorted(idf(s) for s, c in df.items() for _ in range(c))
+    median = occ[len(occ) // 2]
+    return (lambda s: idf(s) if df.get(s, 0) > 0 else median), median
+
+
+def main_oov() -> None:
+    """안 E vs B (결과 보기 전에 정한 기준: seed 3개 모두 E−B Wrong@10 CI 상한 < .005, HitP@10 CI 하한 > −.005 → 채택)."""
+    out_dir = E.PROJECT_ROOT / "results" / "kr_sets_tweaks_oov"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pool, queries, _ = E.load_data()
+    adj, needs = E.role_adjacency(pool), E.load_needs()
+    df = Counter(s for p in pool for s in p["used"])
+    idf = lambda s: math.log((1 + len(pool)) / (1 + df.get(s, 0))) + 1.0  # noqa: E731
+    idf_e, median = oov_capped_idf(idf, df)
+    has0 = np.array([any(df.get(s, 0) == 0 for s in q["shown"]) for q in queries])
+    per = {}
+    for seed in E.SEEDS:
+        space = hyb_space(seed, pool)
+        for v, fn in (("B", idf), ("E", idf_e)):
+            f = make_method(space, needs, pool, fn, True, False)
+            rows = [E.query_metrics(f(q), q, pool, adj) for q in queries]
+            per[(v, seed)] = {k: np.array([r[k] for r in rows]) for k in METRICS}
+            print(f"seed {seed} {v}: wrong={per[(v, seed)]['wrong'].mean():.4f} hitP={per[(v, seed)]['hitP'].mean():.4f}", flush=True)
+    b_ref = json.load(open(OUT / "summary.json", encoding="utf-8"))["methods"]["B"]["wrong"]
+    rng = np.random.default_rng(0)
+    out = {"queries": len(queries), "queries_with_df0_skill": int(has0.sum()), "median_idf_used_for_df0": round(median, 4),
+           "B_reproduces_appendix_T": round(float(np.mean([per[("B", s)]["wrong"].mean() for s in E.SEEDS])), 4) == b_ref,
+           "methods": {}, "E_vs_B": {}}
+    for v in ("B", "E"):
+        out["methods"][v] = {**{k: round(float(np.mean([per[(v, s)][k].mean() for s in E.SEEDS])), 4) for k in METRICS},
+                             "wrong_df0_queries": round(float(np.mean([per[(v, s)]["wrong"][has0].mean() for s in E.SEEDS])), 4)}
+    res = {s: {k: E.boot_ci(per[("E", s)][k] - per[("B", s)][k], rng) for k in ("wrong", "hitP")} for s in E.SEEDS}
+    out["E_vs_B"] = {"per_seed": res, "adopt": all(r["wrong"][2] < 0.005 and r["hitP"][1] > -0.005 for r in res.values())}
+    json.dump(out, open(out_dir / "summary.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     pool, queries, _ = E.load_data()
@@ -120,4 +160,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main_oov() if "--oov" in sys.argv else main()
