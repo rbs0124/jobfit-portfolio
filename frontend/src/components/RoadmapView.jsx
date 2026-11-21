@@ -82,7 +82,8 @@ export default function RoadmapView({ roadmap }) {
         <div className="space-y-2.5">
           <p className="text-sm font-bold text-ink">
             {chains.length ? '그 밖에 배우면 좋은 스킬' : '배우면 좋은 스킬'}{' '}
-            <span className="font-normal text-muted">· 관계 목록에 선행 관계가 정리되지 않은 스킬입니다. 순서 기준은 아래 '왜 이 순서인가'에 있습니다.</span>
+            {/* 묶음 크기 상한(4개)에 걸려 선행 스킬이 있는데도 여기로 오는 스킬이 있음 (예: NestJS) — "관계 없음"이라고 쓰지 않음 */}
+            <span className="font-normal text-muted">· {chains.length ? '위 묶음에 들어가지 않은 스킬입니다. ' : ''}선행 스킬이 있으면 이름 옆에 적었고, 순서 기준은 아래 '왜 이 순서인가'에 있습니다.</span>
           </p>
           <ul className="flex flex-wrap gap-2">
             {singles.map((st) => {

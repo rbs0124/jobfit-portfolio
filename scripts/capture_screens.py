@@ -102,14 +102,15 @@ class CDP:
             raise RuntimeError(f"버튼 없음: {text}")
 
     async def shot(self, out, name, selector="main", full=True):
-        """selector 요소를 잘라 저장. full=True면 main 스크롤 높이만큼 뷰포트를 늘려 한 장에 담는다."""
+        """selector 요소를 잘라 저장 (쉼표로 여러 개면 모두 감싸는 영역). full=True면 main 스크롤 높이만큼 뷰포트를 늘려 한 장에 담는다."""
         height = H
         if full:
             height = max(H, int(await self.js("document.querySelector('main').scrollHeight")) + 80)
         await self.send("Emulation.setDeviceMetricsOverride", width=W, height=height, deviceScaleFactor=DPR, mobile=False)
         await asyncio.sleep(1.2)
-        rect = await self.js(f"""(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect();
-            return {{x: r.x, y: r.y, width: r.width, height: r.height}}; }})()""")
+        rect = await self.js(f"""(() => {{ const rs = [...document.querySelectorAll({json.dumps(selector)})].map((e) => e.getBoundingClientRect());
+            const x = Math.min(...rs.map((r) => r.left)), y = Math.min(...rs.map((r) => r.top));
+            return {{x, y, width: Math.max(...rs.map((r) => r.right)) - x, height: Math.max(...rs.map((r) => r.bottom)) - y}}; }})()""")
         data = await self.send("Page.captureScreenshot", format="png", captureBeyondViewport=True,
                                clip={**rect, "scale": 1})
         path = out / f"{name}.png"
@@ -181,7 +182,7 @@ async def run(out):
         # 그림 5: 커리어 멘토 (a)(b)(c) + 전체
         await c.goto("/mentor")
         await c.click_text("분석 시작")
-        await c.wait("document.body.innerText.includes('STEP 1')", timeout=90)
+        await c.wait("document.body.innerText.includes('왜 이 순서인가')", timeout=90)  # 로드맵 설명까지 (2026-11-21 단계 번호 없앰)
         await asyncio.sleep(1.5)
         for sec, name in [("peer", "fig5a_mentor_market"), ("trend", "fig5b_mentor_trend"), ("road", "fig5c_mentor_roadmap")]:
             await c.shot(out, name, f"#{sec}")
@@ -193,10 +194,15 @@ async def run(out):
         await c.wait("document.body.innerText.includes('검색 결과')")
         await asyncio.sleep(1)
         await c.js("[...document.querySelectorAll('main button')].filter((b) => b.innerText.includes('공고 '))[3].click()")
+        # 2026-11-21: 기업을 고르면 공고 목록 → 첫 공고(희망 직군 공고가 앞) 기준으로 분석
+        await c.wait("document.querySelector('[aria-label=\"공고 선택\"] button')")
+        await c.js("document.querySelector('[aria-label=\"공고 선택\"] button').click()")
         await c.wait("document.body.innerText.includes('스킬 커버리지')")
         await c.wait("!document.body.innerText.includes('생성 중')", timeout=90)  # 기업 맞춤 로드맵 완료까지
         await asyncio.sleep(1.5)
-        await c.shot(out, "fig6_company")
+        # 2026-11-21: 주요 부분만 — 공고 고르기 + 분석 결과 (검색·기업 목록, 로드맵(그림 5(c)와 같은 화면)은 뺌)
+        await c.shot(out, "fig6_company",
+                     '[aria-label="공고 선택"], [aria-label="스킬 커버리지"], [aria-label="더 배우면 좋은 스킬"]')
 
 
 def out_dir() -> Path:
