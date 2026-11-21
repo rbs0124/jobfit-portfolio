@@ -233,26 +233,30 @@ async def run(email, password):
         # 3. 커리어 멘토
         await d.click("a[href='/mentor']", pause=3)
         await d.click("button", "분석 시작", pause=2)
-        await d.wait_text("STEP 1", 120)
+        await d.wait_text("왜 이 순서인가", 120)                      # 로드맵 설명까지 (2026-11-21 단계 번호 없앰)
         for sec in ["sum", "peer", "market", "cmp", "trend", "road", "act"]:
             await d.show(f"#{sec}", block="start", pause=5)
-        await d.show("#road", block="start", pause=3)
-        await d.scroll(600, pause=5)                               # 로드맵 STEP 카드
+        await d.show("#road", block="start", pause=5)              # 선행 관계 묶음(화살표) + 그 밖의 스킬
+        await d.scroll(600, pause=6)                               # 왜 이 순서인가·학습 방법·주의점 카드
 
-        # 4. 기업 분석
+        # 4. 기업 분석 — 2026-11-21: 기업을 고르면 공고 목록 → 공고 하나 기준 분석
         await d.click("a[href='/company']", pause=3)
         await d.click("button[type=submit]", "검색", pause=4)       # 빈 검색 → 공고 많은 순 목록
         await d.click("main button", "공고 ", idx=3, pause=3, has=True)   # 목록 4번째 기업
+        await d.show("section[aria-label='공고 선택']", block="start", pause=5)   # 희망 직군 공고가 앞
+        await d.click("section[aria-label='공고 선택'] button", pause=3)        # 첫 공고
         await d.wait_text("스킬 커버리지")
-        await d.show("section[aria-label='스킬 커버리지']", pause=5)
+        await d.show("section[aria-label='스킬 커버리지']", pause=6)              # 커버리지 + 필수·우대 스킬
         await d.wait("!document.body.innerText.includes('생성 중')", 90)
         await d.show("section[aria-label='맞춤 로드맵']", block="start", pause=6)
         await d.scroll(500, pause=5)
         await d.type("input[type=search]", "컬리", pause=1)            # 기업명 검색
         await d.click("button[type=submit]", "검색", pause=3)
-        await d.click("main button", "컬리", pause=4)
+        await d.click("main button", "컬리", pause=3)
+        await d.show("section[aria-label='공고 선택']", block="start", pause=4)
+        await d.click("section[aria-label='공고 선택'] button", pause=3)
         await d.wait_text("스킬 커버리지")
-        await asyncio.sleep(3)
+        await d.show("section[aria-label='스킬 커버리지']", pause=4)
 
         # 5. 마이페이지
         await d.click("a[href='/me']", pause=3)
