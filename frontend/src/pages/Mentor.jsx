@@ -3,11 +3,12 @@
  * 순차 분석(동료·시장 비교 → 그래프 트렌드 → 로드맵) 후 한 페이지 리포트로 보여줌
  */
 import { useState } from 'react'
-import { Loader, AlertCircle, Check, ArrowRight } from 'lucide-react'
+import { Loader, AlertCircle, Check } from 'lucide-react'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
 import CategoryInput from '../components/CategoryInput'
+import RoadmapView from '../components/RoadmapView'
 
 /** API 행 누락 시 .skill 접근으로 크래시 나는 것 방지 */
 function asNonEmptyString(v) {
@@ -37,7 +38,7 @@ const SECTIONS = [
   ['cmp', '③ 한눈에 비교'],
   ['trend', '직군 트렌드'],
   ['road', '학습 로드맵'],
-  ['act', '추천 액션'],
+  ['act', '다음에 배울 스킬'],
 ]
 
 function errorMessage(err) {
@@ -129,8 +130,6 @@ export default function Mentor() {
   const trendMax = Math.max(0.001, ...trendRows.map(gdsTrendScore))
   const mySkills = new Set((comp?.my_skills ?? []).map(asNonEmptyString))
   const roadmap = live?.roadmap
-  const steps = Array.isArray(roadmap?.steps) ? roadmap.steps.filter((s) => s && asNonEmptyString(s.skill)) : []
-  const gapSet = new Set(steps.map((s) => asNonEmptyString(s.skill)))
 
   return (
     <div className="mx-auto max-w-[1160px] space-y-7">
@@ -209,7 +208,8 @@ export default function Mentor() {
           <section id="sum" aria-label="요약" className="grid scroll-mt-20 grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
             <Metric label="스킬 커버리지" value={`${Math.round(comp.coverage_pct ?? 0)}%`} tone="text-brand-dark"
               sub={`${fromUsers ? '동료' : '시장'} 상위 스킬 ${top.length}개 중 ${top.length - missingTop.length}개 보유`} />
-            <Metric label="보완할 스킬" value={`${missingTop.length}개`} tone="text-miss-text" sub="상위 스킬 중 아직 없는 것" />
+            <Metric label="더 배우면 좋은 스킬" value={`${missingTop.length}개`} tone="text-miss-text"
+              sub={`${fromUsers ? '동료' : '시장'} 상위 스킬 중 새로 익히면 좋은 것`} />
             <Metric label="비교 기준" value={fromUsers ? `${comp.total_competitors ?? 0}명` : '공고 시장'}
               sub={fromUsers
                 ? `같은 직군(${category}) 지원자, 나는 제외${comp.sample_users ? ` · 시연용 예시 지원자 ${comp.sample_users}명 포함` : ''}`
@@ -224,7 +224,7 @@ export default function Mentor() {
             {comp.note && <p className="rounded-lg bg-miss-tint px-3 py-2 text-sm text-miss-text">{comp.note}</p>}
             <div className="flex flex-wrap gap-3">
               <ChipBox title="강점 · 많이 요구되고 내가 가진 스킬" items={comp.strengths} kind="me" />
-              <ChipBox title={`보완 · ${fromUsers ? '동료는' : '시장은'} 갖췄지만 나는 없는 스킬`} items={comp.weaknesses} kind="miss" />
+              <ChipBox title={`더 배우면 좋은 스킬 · ${fromUsers ? '동료들이' : '공고에서'} 많이 쓰는 기술`} items={comp.weaknesses} kind="miss" />
               <ChipBox title="차별화 · 상위권 밖의 내 스킬" items={comp.unique_skills} kind="n" />
             </div>
             <Bars rows={top.slice(0, 10)} />
@@ -236,7 +236,7 @@ export default function Mentor() {
           </Section>
 
           <Section id="cmp" title="③ 동료 · 시장 · 나 한눈에 비교"
-            sub="두 기준 모두에서 높은 스킬일수록 먼저 채울 가치가 큽니다.">
+            sub="두 기준 모두에서 높은 스킬일수록 먼저 배워 두면 좋습니다.">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[520px] border-collapse text-left text-sm">
                 <thead>
@@ -303,44 +303,19 @@ export default function Mentor() {
                   <AlertCircle size={16} className="mt-0.5 flex-none" aria-hidden="true" /> {live.roadmapError}
                 </p>
               )}
-              {typeof roadmap?.explanation === 'string' && roadmap.explanation.trim() && (
-                <div className="rounded-xl bg-brand-tint px-5 py-4 text-sm leading-7 text-[#24324f]">
-                  <p className="mb-1 text-[13px] font-bold text-brand-dark">로드맵 설명</p>
-                  <p className="whitespace-pre-wrap">{roadmap.explanation.trim()}</p>
-                </div>
-              )}
-              {roadmap && steps.length === 0 && <p className="text-sm text-muted">이미 목표에 필요한 스킬을 잘 갖추고 있습니다.</p>}
-              {steps.length > 0 && (
-                <ol className="flex flex-wrap items-stretch gap-2">
-                  {steps.map((st, i) => {
-                    const pre = (Array.isArray(st.prerequisites) ? st.prerequisites : []).map(asNonEmptyString).filter(Boolean)
-                    const preText = pre.length
-                      ? `선행: ${pre.map((p) => (gapSet.has(p) ? p : `${p}(보유)`)).join(' · ')}`
-                      : '선행 없음'
-                    return (
-                      <li key={`${st.step}-${st.skill}`} className="flex items-center gap-2">
-                        <div className={`w-[170px] rounded-xl border-[1.5px] bg-surface px-4 py-3.5 ${i === 0 ? 'border-brand' : 'border-line-strong'}`}>
-                          <p className="text-xs font-bold text-muted">STEP {i + 1}</p>
-                          <p className="mt-1 truncate text-base font-bold">{asNonEmptyString(st.skill)}</p>
-                          <p className="mt-1 text-xs text-muted">{preText}</p>
-                        </div>
-                        {i < steps.length - 1 && <ArrowRight size={18} className="text-[#8c95a3]" aria-hidden="true" />}
-                      </li>
-                    )
-                  })}
-                </ol>
-              )}
+              <RoadmapView roadmap={roadmap} />
             </Section>
           )}
 
           {missingTop.length > 0 && (
-            <Section id="act" title="추천 액션" sub="아직 없는 스킬 중 비중이 높은 10개입니다.">
-              <ol className="flex flex-wrap gap-2.5">
+            <Section id="act" title="다음에 배우면 좋은 스킬"
+              sub={`${fromUsers ? '같은 직군 동료들이' : '같은 직군 공고에서'} 많이 쓰는 기술 중 아직 익히지 않은 10개입니다. 숫자는 ${fromUsers ? '동료 보유율' : '공고 요구 비중'}입니다.`}>
+              <ol className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2.5">
                 {missingTop.slice(0, 10).map((s, i) => (
-                  <li key={asNonEmptyString(s.skill)} className="flex items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-miss-soft text-xs font-bold text-miss-text">{i + 1}</span>
-                    <span className="text-sm font-semibold">{asNonEmptyString(s.skill)}</span>
-                    <span className="text-[13px] text-muted">{pct(s.frequency)}%</span>
+                  <li key={asNonEmptyString(s.skill)} className="flex items-center gap-2.5 rounded-xl border border-line px-3.5 py-3">
+                    <span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-miss-soft text-xs font-bold text-miss-text">{i + 1}</span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{asNonEmptyString(s.skill)}</span>
+                    <span className="text-sm text-body">{pct(s.frequency)}%</span>
                   </li>
                 ))}
               </ol>
@@ -357,7 +332,7 @@ function Metric({ label, value, sub, tone = 'text-ink' }) {
     <div className="card p-5">
       <p className="text-[13px] font-semibold text-muted">{label}</p>
       <p className={`mt-2 text-[34px] font-bold leading-none tracking-tight ${tone}`}>{value}</p>
-      <p className="mt-2 text-[13px] text-muted">{sub}</p>
+      <p className="mt-2 text-sm leading-relaxed text-muted">{sub}</p>
     </div>
   )
 }
@@ -379,7 +354,7 @@ function Section({ id, title, sub, help, children }) {
             </span>
           )}
         </div>
-        {sub && <p className="mt-1.5 text-sm leading-relaxed text-muted">{sub}</p>}
+        {sub && <p className="mt-1.5 text-[15px] leading-relaxed text-muted">{sub}</p>}
       </div>
       {children}
     </section>
@@ -393,7 +368,7 @@ function ChipBox({ title, items, kind }) {
   const chip = { me: 'chip-me', miss: 'chip-miss', n: 'chip-n' }[kind]
   return (
     <div className={`flex-[1_1_260px] rounded-xl p-4 ${box}`}>
-      <p className={`mb-2.5 text-[13px] font-bold ${head}`}>{title}</p>
+      <p className={`mb-2.5 text-sm font-bold ${head}`}>{title}</p>
       <div className="flex flex-wrap gap-1.5">
         {list.length ? list.map((s) => <span key={s} className={`chip ${chip} bg-surface`}>{s}</span>) : <span className="text-sm text-muted">해당 없음</span>}
       </div>

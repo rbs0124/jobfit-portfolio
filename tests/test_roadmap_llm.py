@@ -30,17 +30,29 @@ def test_reason_is_rule_based_with_relation_reason(monkeypatch):
     assert "학습 방법" in out and "Python" in out              # 키 없으면 학습 팁도 규칙 문장
 
 
+def test_order_basis_follows_caller(monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    basis = "이 공고의 필수 스킬을 먼저, 그다음 국내 공고에 많이 나오는 순서"
+    out = roadmap._generate_explanation(ORDER, ["Python"], "j1", STEPS, EDGES, basis)
+    assert f"정리되지 않은 기술은 {basis}로 두었습니다." in out and "그 직군" not in out
+
+
 def test_roadmap_prereq_csv_is_acyclic_and_orders_by_list():
     import networkx as nx
     rel = roadmap._roadmap_prereq()
     assert len(rel) >= 90 and nx.is_directed_acyclic_graph(nx.DiGraph(list(rel)))
     assert ("JavaScript", "React") in rel and ("Java", "TypeScript") not in rel and ("Python", "AWS") not in rel
-    gap = ["React", "AWS", "JavaScript", "Python"]            # 관계 없는 것끼리는 목록 순서
-    g = nx.DiGraph()
-    g.add_nodes_from(gap)
-    g.add_edges_from(e for e in rel if e[0] in gap and e[1] in gap)
-    assert list(nx.lexicographical_topological_sort(g, key={s: i for i, s in enumerate(gap)}.get)) == \
-        ["AWS", "JavaScript", "React", "Python"]
+    gap = ["React", "AWS", "JavaScript", "Python"]            # 묶음은 가장 앞 구성원 자리, 관계 없는 것끼리는 목록 순서
+    assert roadmap._group_order(gap, [e for e in rel if e[0] in gap and e[1] in gap]) == \
+        [["JavaScript", "React"], ["AWS"], ["Python"]]
+
+
+def test_group_order_caps_size_and_keeps_prereq_order():
+    chain = [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")]
+    groups = roadmap._group_order(["e", "d", "c", "b", "a"], chain, cap=4)
+    assert max(map(len, groups)) <= 4 and [s for g in groups for s in g] == ["a", "b", "c", "d", "e"]
+    # x·z 를 먼저 묶으면 {x,z} → y → {x,z} 사이클 → 건너뛰고 다음 관계 y·z 를 묶음
+    assert roadmap._group_order(["x", "z", "y"], [("x", "y"), ("y", "z"), ("x", "z")], cap=2) == [["x"], ["y", "z"]]
 
 
 def test_llm_writes_only_tips_with_fixed_seed(monkeypatch):

@@ -58,8 +58,10 @@ def _build_roadmap(
     gap_skill_names: list[str] | None,
     neo4j_uri: str,
     neo4j_auth: tuple,
+    order_basis: str = "국내 공고에 많이 나오는 순서",
 ) -> None:
-    """BackgroundTask: 로드맵 생성 후 _jobs 갱신."""
+    """BackgroundTask: 로드맵 생성 후 _jobs 갱신.
+    order_basis: gap 목록을 어떤 기준으로 정렬했는지 — 설명 '왜 이 순서인가'에 그대로 씀 (호출 경로마다 다름)."""
     from src.api.deps import get_neo4j_driver
     driver = get_neo4j_driver()
 
@@ -94,12 +96,13 @@ def _build_roadmap(
         gap_set = set(gap_skills)
         edge_info = {(a, b): v for (a, b), v in _roadmap_prereq().items() if a in gap_set and b in gap_set}
 
-        # 3. 위상 정렬. 선수 관계가 없는 기술끼리는 부족 기술 목록 순서(그 직군 공고에서 많이 요구되는 순) — CSV 는 사이클 없음(테스트)
+        # 3. 선행 관계로 이어진 기술을 묶음(최대 GROUP_MAX개)으로 → 묶음 단위 위상 정렬 — CSV 는 사이클 없음(테스트)
         G = nx.DiGraph()
         G.add_nodes_from(gap_skills)
         G.add_edges_from(edge_info)
-        pos = {s: i for i, s in enumerate(gap_skills)}
-        ordered = list(nx.lexicographical_topological_sort(G, key=pos.get))
+        groups = _group_order(gap_skills, list(edge_info))
+        ordered = [s for g in groups for s in g]
+        group_of = {s: gi for gi, g in enumerate(groups, 1) for s in g}
 
         # 4. LLM(NVIDIA API) — 순서 설명 생성
         steps = []
@@ -109,9 +112,10 @@ def _build_roadmap(
                 "step": i,
                 "skill": skill,
                 "prerequisites": preds,
+                "group": group_of[skill],  # 같은 번호 = 이어서 배우는 묶음
             })
 
-        explanation = _generate_explanation(ordered, user_skills, target_job_id, steps, edge_info)
+        explanation = _generate_explanation(ordered, user_skills, target_job_id, steps, edge_info, order_basis)
 
         _jobs[job_id_key] = {
             "status": "done",
@@ -127,12 +131,52 @@ def _build_roadmap(
         _jobs[job_id_key] = {"status": "error", "error": str(e)}
 
 
+GROUP_MAX = 4  # 한 묶음 최대 기술 수. 관계를 끝까지 이으면 Linux·Git·SQL 을 거쳐 36개가 한 덩어리가 됨
+
+
+def _group_order(gap_skills: list[str], edges: list[tuple[str, str]], cap: int = GROUP_MAX) -> list[list[str]]:
+    """2026-11-21: 선행 관계로 바로 이어진 기술을 최대 cap개 묶음으로 → 묶음 순서대로 [[기술, ...], ...].
+    묶음 안은 선행 먼저(같으면 목록 순), 묶음끼리는 가장 많이 요구되는 구성원의 목록 순서. 이전: 기술 단위 위상 정렬이라
+    Python(2단계)과 FastAPI(13단계)처럼 선행·후행이 멀리 떨어짐. 묶음 사이에 사이클이 생기는 합치기는 건너뛰어
+    선행 관계는 묶음 단위로도 지켜진다."""
+    pos = {s: i for i, s in enumerate(gap_skills)}
+    gid = dict(pos)
+
+    def quotient(g):
+        q = nx.DiGraph()
+        q.add_nodes_from(set(g.values()))
+        q.add_edges_from((g[a], g[b]) for a, b in edges if g[a] != g[b])
+        return q
+
+    # 많이 요구되는 후행 기술의 관계부터 묶음 (허브 선행 기술의 자리가 앞쪽 후행에게 먼저 감)
+    for a, b in sorted(edges, key=lambda e: (pos[e[1]], pos[e[0]])):
+        ga, gb = gid[a], gid[b]
+        if ga == gb or sum(v in (ga, gb) for v in gid.values()) > cap:
+            continue
+        trial = {s: (ga if v == gb else v) for s, v in gid.items()}
+        if nx.is_directed_acyclic_graph(quotient(trial)):
+            gid = trial
+
+    members: dict[int, list[str]] = {}
+    for s in gap_skills:
+        members.setdefault(gid[s], []).append(s)
+    inner = nx.DiGraph(edges)
+    out = []
+    for g in nx.lexicographical_topological_sort(quotient(gid), key=lambda g: min(pos[s] for s in members[g])):
+        sub = nx.DiGraph()
+        sub.add_nodes_from(members[g])
+        sub.add_edges_from(e for e in inner.subgraph(members[g]).edges)
+        out.append(list(nx.lexicographical_topological_sort(sub, key=pos.get)))
+    return out
+
+
 def _generate_explanation(
     ordered_skills: list[str],
     user_skills: list[str],
     job_id: str | None,
     steps: list[dict],
     edge_info: dict | None = None,
+    order_basis: str = "그 직군 공고에서 많이 요구되는 순서",
 ) -> str:
     """로드맵 설명 = 규칙 문장(순서 요약·왜 이 순서인가) + LLM 학습 팁(학습 방법·보유 스킬 연결·주의점).
     2026-11-12: 순서의 근거는 LLM이 지어내지 않도록 그래프 통계로 쓴다. LLM은 NVIDIA API Catalog(OpenAI 호환),
@@ -140,7 +184,7 @@ def _generate_explanation(
     응답이 14~50초 걸려 제한 시간 NVIDIA_TIMEOUT(기본 45초). 키 없음·실패·시간 초과면 학습 팁도 규칙 문장."""
     if not ordered_skills:
         return "학습할 스킬이 없습니다."
-    return _order_reason(ordered_skills, steps, edge_info or {}) + "\n\n" + (
+    return _order_reason(ordered_skills, steps, edge_info or {}, order_basis) + "\n\n" + (
         _llm_tips(ordered_skills, user_skills, job_id) or _fallback_tips(ordered_skills, user_skills))
 
 
@@ -157,19 +201,21 @@ def _roadmap_prereq() -> dict[tuple[str, str], tuple[str, str]]:
     return _PREREQ_CACHE
 
 
-def _order_reason(ordered_skills: list[str], steps: list[dict], edge_info: dict) -> str:
+def _order_reason(ordered_skills: list[str], steps: list[dict], edge_info: dict,
+                  order_basis: str = "그 직군 공고에서 많이 요구되는 순서") -> str:
     """순서 요약·왜 이 순서인가 규칙 문장. 선행 관계마다 관계 목록의 이유를 적는다."""
     chain = " → ".join(ordered_skills[:8]) + (" …" if len(ordered_skills) > 8 else "")
     lines = ["순서 요약", f"{chain} (총 {len(ordered_skills)}개, 이미 가진 스킬은 제외)", "", "왜 이 순서인가",
              "선행 관계는 기술 사이의 의존(언어 → 그 언어의 프레임워크, 개념 → 그 개념의 도구 등)을 정리한 목록으로 정했습니다. "
-             "목록에 관계가 없는 기술끼리는 선후 근거가 없어, 그 직군 공고에서 많이 요구되는 순서로 두었습니다."]
+             f"선행 관계로 바로 이어진 기술은 한 묶음(최대 {GROUP_MAX}개)으로 붙여 이어서 배우게 했고, "
+             f"관계 목록에 선후가 정리되지 않은 기술은 {order_basis}로 두었습니다."]
     reasons = []
     for st in steps:
         skill, pre = st.get("skill"), st.get("prerequisites") or []
         for p in pre:
             why = (edge_info.get((p, skill)) or ("", ""))[0]
             reasons.append(f"- {skill}: {p} 다음" + (f" ({why})" if why else ""))
-    lines += reasons[:6] or ["- 이번 기술들 사이에는 선행 관계가 없어 많이 요구되는 순서를 따랐습니다."]
+    lines += reasons[:6] or [f"- 이번 기술들 사이에는 관계 목록에 정리된 선행 관계가 없어 {order_basis}를 따랐습니다."]
     return "\n".join(lines)
 
 
@@ -291,6 +337,8 @@ def start_roadmap(
         gap,
         None,
         None,
+        # 직군 지정 = 그 직군 국내 공고 비율 순, 그 외(공고 지정·미지정) = 국내 공고 등장 수 순
+        "그 직군 공고에서 많이 요구되는 순서" if gap is not None else "국내 공고에 많이 나오는 순서",
     )
 
     return {"task_id": task_id, "status": "pending"}

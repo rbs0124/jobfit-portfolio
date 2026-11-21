@@ -3,6 +3,7 @@ import { Search, Loader, AlertCircle } from 'lucide-react'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import SkillInput from '../components/SkillInput'
+import RoadmapView from '../components/RoadmapView'
 import { formatApiError } from '../utils/apiError'
 
 const RING = 2 * Math.PI * 54
@@ -13,6 +14,8 @@ export default function Company() {
   const [query, setQuery] = useState('')
   const [companies, setCompanies] = useState(null)
   const [selected, setSelected] = useState(null)
+  const [jobs, setJobs] = useState(null)       // 고른 기업의 공고 목록
+  const [job, setJob] = useState(null)         // 분석할 공고
   const [result, setResult] = useState(null)
   const [roadmap, setRoadmap] = useState(null)
   const [roadmapState, setRoadmapState] = useState('idle') // idle | loading | done | error
@@ -52,18 +55,39 @@ export default function Company() {
     }, 1500)
   }
 
-  const analyze = async (company) => {
+  // 기업을 고르면 공고 목록을 띄움 (직군이 섞인 기업이 35% — 공고 하나를 골라 그 공고 기준으로 분석)
+  const pickCompany = async (company) => {
+    clearInterval(timerRef.current)
+    setSelected(company)
+    setJobs(null)
+    setJob(null)
+    setResult(null)
+    setRoadmap(null)
+    setRoadmapState('idle')
+    setError('')
+    try {
+      const { data } = await api.get(`/company/${encodeURIComponent(company.name)}/jobs`)
+      // 희망 직군 공고를 앞으로
+      const list = [...(data.jobs || [])].sort((a, b) => (b.category === user?.target_category) - (a.category === user?.target_category))
+      setJobs(list)
+      if (list.length === 1) analyze(company, list[0])
+    } catch (err) {
+      setError(formatApiError(err))
+    }
+  }
+
+  const analyze = async (company, target) => {
     if (!skills.length) {
       setError('비교할 보유 스킬을 먼저 입력하세요.')
       return
     }
-    setSelected(company)
+    setJob(target)
     setResult(null)
     setRoadmap(null)
     setError('')
     setRoadmapState('loading')
     try {
-      const { data } = await api.post('/company/analyze', { skills, company_name: company.name })
+      const { data } = await api.post('/company/analyze', { skills, company_name: company.name, job_id: target.job_id })
       setResult(data)
       pollRoadmap(data.roadmap_task_id)
     } catch (err) {
@@ -74,8 +98,7 @@ export default function Company() {
 
   const owned = result ? (result.company_skills || []).filter((s) => (result.user_skills || []).includes(s)).length : 0
   const total = result?.company_skills?.length ?? 0
-  const missing = (result?.missing_skills || []).slice(0, 10)
-  const maxJobs = Math.max(1, ...missing.map((m) => m.job_count || 0))
+  const missing = result?.missing_skills || []
   const coverage = Number(result?.coverage ?? 0)
 
   return (
@@ -83,7 +106,7 @@ export default function Company() {
       <header className="space-y-2">
         <p className="eyebrow">기업 분석</p>
         <h1 className="page-title">희망 기업 기준으로 준비도 확인</h1>
-        <p className="page-sub">기업의 공고 전체가 요구하는 스킬과 내 스킬을 비교하고, 맞춤 로드맵을 만듭니다.</p>
+        <p className="page-sub">기업을 고르고 지원할 공고를 선택하면, 그 공고가 요구하는 스킬과 내 스킬을 비교해 맞춤 로드맵을 만듭니다.</p>
       </header>
 
       <section aria-label="기업 검색" className="card space-y-5 p-6">
@@ -131,7 +154,7 @@ export default function Company() {
                   <button
                     key={c.name}
                     type="button"
-                    onClick={() => analyze(c)}
+                    onClick={() => pickCompany(c)}
                     aria-pressed={on}
                     className={`flex flex-col items-start gap-1 rounded-xl border p-4 text-left transition-colors ${
                       on ? 'border-2 border-brand bg-brand-tint' : 'border-line bg-surface hover:border-line-strong'
@@ -147,15 +170,45 @@ export default function Company() {
         </section>
       )}
 
+      {selected && jobs && (
+        <section aria-label="공고 선택" className="card space-y-4 p-6">
+          <div>
+            <h2 className="text-xl font-bold">{selected.name} 공고 {jobs.length}개</h2>
+            <p className="mt-1 text-[15px] text-muted">분석할 공고를 고르세요.{user?.target_category ? ` 희망 직군(${user.target_category}) 공고를 앞에 두었습니다.` : ''}</p>
+          </div>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+            {jobs.map((j) => {
+              const on = job?.job_id === j.job_id
+              return (
+                <button
+                  key={j.job_id}
+                  type="button"
+                  onClick={() => analyze(selected, j)}
+                  aria-pressed={on}
+                  className={`flex flex-col items-start gap-2 rounded-xl border p-4 text-left transition-colors ${
+                    on ? 'border-2 border-brand bg-brand-tint' : 'border-line bg-surface hover:border-line-strong'
+                  }`}
+                >
+                  <span className="line-clamp-2 text-[15px] font-bold leading-snug">{j.title}</span>
+                  <span className="flex flex-wrap items-center gap-1.5 text-[13px] text-muted">
+                    {j.category && j.category !== 'Unknown' && (
+                      <span className={`chip h-6 text-xs ${j.category === user?.target_category ? 'chip-me' : 'chip-n'}`}>{j.category}</span>
+                    )}
+                    스킬 {j.skills?.length ?? 0}개
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
       {result && (
         <>
           <div className="flex flex-wrap items-start gap-6">
             <section aria-label="스킬 커버리지" className="card flex flex-[1_1_320px] flex-col gap-5 p-7">
               <div>
-                <p className="text-[13px] text-muted">
-                  {result.company}
-                  {selected?.job_count != null && ` · 공고 ${selected.job_count}개 기준`}
-                </p>
+                <p className="line-clamp-2 text-sm text-muted">{result.company}{job ? ` · ${job.title}` : ''}</p>
                 <h2 className="mt-1 text-xl font-bold">스킬 커버리지</h2>
               </div>
               <div className="flex items-center gap-6">
@@ -172,53 +225,41 @@ export default function Company() {
                 </svg>
                 <div className="space-y-2.5 text-sm">
                   <p><span className="font-bold">{owned}개</span> <span className="text-muted">요구 스킬 보유</span></p>
-                  <p><span className="font-bold text-miss-text">{total - owned}개</span> <span className="text-muted">부족 (전체 {total}개 중)</span></p>
+                  <p><span className="font-bold text-miss-text">{total - owned}개</span> <span className="text-muted">더 배울 스킬 (전체 {total}개 중)</span></p>
                 </div>
               </div>
-              <p className="text-[13px] leading-relaxed text-muted">커버리지 = 이 기업 공고들이 요구하는 스킬 중 내가 가진 비율</p>
+              <p className="text-sm leading-relaxed text-muted">커버리지 = 이 공고가 요구하는 스킬(필수·우대) 중 내가 가진 비율</p>
             </section>
 
-            <section aria-label="부족한 스킬" className="card flex min-w-0 flex-[2_1_460px] flex-col gap-4 p-7">
-              <div className="flex items-baseline justify-between gap-3">
-                <h2 className="text-xl font-bold">부족한 스킬 Top 10</h2>
-                <p className="text-[13px] text-muted">요구 공고 수</p>
+            <section aria-label="더 배우면 좋은 스킬" className="card flex min-w-0 flex-[2_1_460px] flex-col gap-4 p-7">
+              <div>
+                <h2 className="text-xl font-bold">더 배우면 좋은 스킬</h2>
+                <p className="mt-1 text-sm text-muted">이 공고가 요구하는 스킬 중 아직 없는 것입니다. 필수 스킬을 먼저 두었습니다.</p>
               </div>
-              {missing.length === 0 && <p className="text-sm text-muted">부족한 스킬이 없습니다.</p>}
-              {missing.map((m, i) => (
-                <div key={m.skill} className="flex items-center gap-3">
-                  <span className="w-5 flex-none text-[13px] font-bold text-muted">{i + 1}</span>
-                  <span className="w-28 flex-none truncate text-sm font-semibold">{m.skill}</span>
-                  <div className="bar-track h-3 flex-1 rounded">
-                    <div className="h-full rounded bg-miss" style={{ width: `${Math.round(((m.job_count || 0) / maxJobs) * 100)}%` }} />
-                  </div>
-                  <span className="w-12 flex-none text-right text-[13px] text-body">{m.job_count}개</span>
-                </div>
-              ))}
+              {missing.length === 0 && <p className="text-sm text-muted">이 공고가 요구하는 스킬을 모두 갖추고 있습니다.</p>}
+              <ul className="flex flex-wrap gap-2">
+                {missing.map((m) => (
+                  <li key={m.skill} className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2">
+                    <span className="text-[15px] font-semibold">{m.skill}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${m.required ? 'bg-miss-soft text-miss-text' : 'bg-soft text-muted'}`}>
+                      {m.required ? '필수' : '우대'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </section>
           </div>
 
           <section aria-label="맞춤 로드맵" className="card space-y-5 p-7">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-xl font-bold">{result.company} 맞춤 로드맵</h2>
+              <h2 className="text-xl font-bold">이 공고 맞춤 로드맵</h2>
               {roadmapState === 'loading' && (
                 <span className="chip chip-n h-7 text-xs"><Loader size={12} className="animate-spin" aria-hidden="true" />생성 중</span>
               )}
               {roadmapState === 'done' && <span className="chip h-7 bg-ok-soft text-xs text-ok">생성 완료</span>}
               {roadmapState === 'error' && <span className="chip chip-miss h-7 text-xs">생성 실패</span>}
             </div>
-            {roadmap?.explanation && (
-              <p className="whitespace-pre-wrap rounded-xl bg-brand-tint px-5 py-4 text-sm leading-7 text-[#24324f]">{roadmap.explanation}</p>
-            )}
-            {roadmap?.steps?.length > 0 && (
-              <ol className="flex flex-wrap gap-2.5">
-                {roadmap.steps.slice(0, 8).map((s) => (
-                  <li key={s.step} className="flex items-center gap-2.5 rounded-full border border-line-strong bg-surface py-2 pl-2 pr-4">
-                    <span className="flex h-[26px] w-[26px] items-center justify-center rounded-full bg-ink text-xs font-bold text-white">{s.step}</span>
-                    <span className="text-sm font-semibold">{s.skill}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
+            <RoadmapView roadmap={roadmap} />
             {roadmapState === 'loading' && !roadmap && <p className="text-sm text-muted">선행 관계를 따져 학습 순서를 만드는 중입니다.</p>}
           </section>
         </>

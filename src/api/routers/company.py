@@ -84,6 +84,7 @@ def company_jobs(
 class CompanyAnalyzeRequest(BaseModel):
     skills: list[str]
     company_name: str
+    job_id: str | None = None  # 2026-11-21: 화면은 공고 하나를 골라 분석 (이전: 기업 공고 전체 — 직군이 섞임). 없으면 전체
 
 
 @router.post("/analyze")
@@ -106,20 +107,22 @@ def analyze_company(
     canonical = normalizer.normalize_skill_list(req.skills)
     user_set = set(canonical)
 
-    # 기업 요구 스킬 집계 (중요도 가중)
+    # 기업(또는 공고 하나) 요구 스킬 집계. required = 한 공고라도 필수(REQUIRES)로 요구
     result = neo4j.run(
         """
         MATCH (c:Company {name: $name})-[:HIRES]->(j:Job {source: $src})-[r:REQUIRES|PREFERS]->(s:Skill)
+        WHERE $jid IS NULL OR j.job_id = $jid
         RETURN s.name AS skill,
                s.importance_score AS importance,
-               count(DISTINCT j) AS job_count
+               count(DISTINCT j) AS job_count,
+               max(CASE type(r) WHEN 'REQUIRES' THEN 1 ELSE 0 END) = 1 AS required
         ORDER BY job_count DESC, importance DESC
         """,
-        name=req.company_name, src=SERVICE_JOB_SOURCE,
+        name=req.company_name, src=SERVICE_JOB_SOURCE, jid=req.job_id,
     )
     rows = [dict(r) for r in result]
     if not rows:
-        raise HTTPException(status_code=404, detail=f"'{req.company_name}' 기업을 찾을 수 없습니다")
+        raise HTTPException(status_code=404, detail=f"'{req.company_name}' 기업 또는 공고를 찾을 수 없습니다")
 
     all_skills = {r["skill"] for r in rows}
     missing = []
@@ -128,8 +131,14 @@ def analyze_company(
             missing.append({
                 "skill": r["skill"],
                 "job_count": r["job_count"],
+                "required": r["required"],
                 "importance_score": round(r["importance"] or 0.0, 3),
             })
+    if req.job_id:
+        # 공고 하나면 공고 수가 모두 1 → 필수 먼저, 그다음 국내 공고에 많이 나오는 순 (로드맵 직군 경로와 같은 기준)
+        from src.common.roadmap_gap import cached_gap_stats
+        cnt = cached_gap_stats(neo4j, rels="REQUIRES|PREFERS").all_count
+        missing.sort(key=lambda m: (not m["required"], -cnt.get(m["skill"], 0), m["skill"]))
 
     # 비동기 로드맵 생성
     from src.api.routers.roadmap import _build_roadmap, new_task
@@ -141,14 +150,17 @@ def analyze_company(
         _build_roadmap,
         task_id,
         canonical,
-        None,
+        req.job_id,  # 공고 지정이면 LLM 학습 팁도 그 공고 기준 문맥
         gap_for_roadmap,
         None,
         None,
+        # 위 missing 정렬과 같은 기준 (설명 '왜 이 순서인가'에 씀)
+        "이 공고의 필수 스킬을 먼저, 그다음 국내 공고에 많이 나오는 순서" if req.job_id else "이 기업 공고에서 많이 요구되는 순서",
     )
 
     return {
         "company": req.company_name,
+        "job_id": req.job_id,
         "user_skills": list(user_set),
         "company_skills": list(all_skills),
         "missing_skills": missing[:20],
