@@ -226,9 +226,15 @@ def _llm_tips(ordered_skills: list[str], user_skills: list[str], job_id: str | N
     import urllib.request
     import concurrent.futures
 
-    api_key = os.getenv("NVIDIA_API_KEY", "")
+    # 2026-11-23: LLM_API_KEY 가 있으면 그 주소·모델(시연용 유료 선충전, 기본 OpenRouter의 같은 Nemotron), 없으면 NVIDIA 무료 API
+    paid = bool(os.getenv("LLM_API_KEY"))
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("NVIDIA_API_KEY", "")
     if not api_key:
         return None
+    url = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1/chat/completions") if paid \
+        else "https://integrate.api.nvidia.com/v1/chat/completions"
+    model = os.getenv("LLM_MODEL", "nvidia/nemotron-3.5-lightning") if paid \
+        else os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
     timeout = float(os.getenv("NVIDIA_TIMEOUT", "45"))
     user_list = ", ".join(user_skills[:14]) or "(입력 없음)"
     target = f"특정 채용 공고(job_id={job_id})에 맞춘 보완" if job_id else "보유 스킬 바깥의 부족 기술을 줄이는 방향"
@@ -254,15 +260,17 @@ def _llm_tips(ordered_skills: list[str], user_skills: list[str], job_id: str | N
 
     def _call():
         body = {
-            "model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+            "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
             "seed": int(os.getenv("NVIDIA_SEED", "1112")),
             "max_tokens": 700,
             "chat_template_kwargs": {"thinking": False, "enable_thinking": False},  # 추론 끔 (모델마다 키 이름이 달라 둘 다)
         }
+        if paid:
+            body["reasoning"] = {"enabled": False}  # OpenRouter 식 추론 끔
         req = urllib.request.Request(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
+            url,
             data=json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         )
