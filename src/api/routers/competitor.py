@@ -18,6 +18,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/competitor", tags=["competitor"])
 
 _MIN_USERS = 5  # D13: 30→5 — 졸업작품 규모에서 30명 기준은 항상 market_average로만 fallback됨
+# 2026-11-22 커버리지: 상위 30개 개수 비율 → 보유율 가중. 소수만 가진 스킬은 빼고 계산
+_COV_MIN_PEERS = 2         # 동료 비교: 동료 1명만 가진 스킬 제외
+_COV_MIN_MARKET_FREQ = 0.10  # 공고 비교: 직군 공고 10% 미만에 나오는 스킬 제외
+
+
+def _coverage(rows: list[dict], user_set: set, source: str) -> tuple[float, list[str], str]:
+    """보유율 가중 커버리지(%), 계산에 쓴 스킬, 그 스킬의 기준(화면 문구). 기준을 넘는 스킬이 없으면 상위 스킬 전체."""
+    if source == "user_db":
+        base = [r for r in rows if r.get("user_count", 0) >= _COV_MIN_PEERS]
+        basis = f"동료 {_COV_MIN_PEERS}명 이상이 가진 스킬"
+    else:
+        base = [r for r in rows if (r.get("frequency") or 0) >= _COV_MIN_MARKET_FREQ]
+        basis = f"공고 {round(_COV_MIN_MARKET_FREQ * 100)}% 이상에 나오는 스킬"
+    if not base:
+        base, basis = rows, ("동료" if source == "user_db" else "시장") + " 상위 스킬"
+    total = sum(r.get("frequency") or 0 for r in base)
+    have = sum(r.get("frequency") or 0 for r in base if r["skill"] in user_set)
+    return (round(have / total * 100, 1) if total else 0.0), [r["skill"] for r in base], basis
 
 
 def _market_rows(neo4j, category: str) -> list[dict]:
@@ -129,7 +147,7 @@ def compare_competitors(
     # 나만 가진 스킬 (시장에 없는)
     unique_skills = list(user_set - market_skills)
 
-    coverage = round(len(user_set & market_skills) / max(len(market_skills), 1) * 100, 1)
+    coverage, coverage_skills, coverage_basis = _coverage(rows, user_set, source)
 
     # 공고 기준 벤치마크 (동료 풀과 동시 비교 차트용, 항상 포함)
     mb_raw = _market_benchmark_rows(neo4j, cat)
@@ -154,5 +172,7 @@ def compare_competitors(
         "weaknesses": [s["skill"] for s in weaknesses[:10]],
         "unique_skills": unique_skills,
         "coverage_pct": coverage,
+        "coverage_skills": coverage_skills,
+        "coverage_basis": coverage_basis,
         "note": f"{_MIN_USERS}명 미만으로 국내 공고 분포 사용" if source == "market_average" else None,
     }

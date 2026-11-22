@@ -231,3 +231,16 @@ def test_df0_skill_weight_is_median_not_max():
     w = jobs._df0_weight(100, df)
     assert w == sorted([jobs._idf(100, 5)] * 5 + [jobs._idf(100, 3)] * 3 + [jobs._idf(100, 1)])[4]
     assert jobs._idf(100, 5) <= w < jobs._idf(100, 0)
+
+
+def test_coverage_weighted_and_skips_rare_skills():
+    """커버리지 = 보유율 가중, 동료 1명만 가진 스킬·공고 10% 미만 스킬은 빼고 계산 (2026-11-22)."""
+    from src.api.routers.competitor import _coverage
+    peers = [{"skill": "React", "user_count": 6, "frequency": 1.0},
+             {"skill": "TypeScript", "user_count": 3, "frequency": 0.5},
+             {"skill": "Rare", "user_count": 1, "frequency": 0.17}]
+    assert _coverage(peers, {"React"}, "user_db") == (round(1.0 / 1.5 * 100, 1), ["React", "TypeScript"], "동료 2명 이상이 가진 스킬")
+    assert _coverage(peers, {"Rare"}, "user_db")[0] == 0.0          # 소수 스킬은 커버리지에 안 들어감
+    market = [{"skill": "Python", "frequency": 0.4}, {"skill": "Tail", "frequency": 0.05}]
+    assert _coverage(market, {"Python"}, "market_average")[:2] == (100.0, ["Python"])
+    assert _coverage([{"skill": "X", "user_count": 1, "frequency": 0.2}], {"X"}, "user_db") == (100.0, ["X"], "동료 상위 스킬")  # 기준 넘는 게 없으면 전체로

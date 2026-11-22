@@ -129,6 +129,7 @@ export default function Mentor() {
   const trendRows = validRows(live?.trends?.skills).sort((a, b) => gdsTrendScore(b) - gdsTrendScore(a))
   const trendMax = Math.max(0.001, ...trendRows.map(gdsTrendScore))
   const mySkills = new Set((comp?.my_skills ?? []).map(asNonEmptyString))
+  const covSkills = (comp?.coverage_skills ?? []).map(asNonEmptyString).filter(Boolean)
   const roadmap = live?.roadmap
 
   return (
@@ -206,12 +207,12 @@ export default function Mentor() {
           </nav>
 
           <section id="sum" aria-label="요약" className="grid scroll-mt-20 grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
-            <Metric label="스킬 커버리지" value={`${Math.round(comp.coverage_pct ?? 0)}%`} tone="text-brand-dark"
-              sub={`${fromUsers ? '동료' : '시장'} 상위 스킬 ${top.length}개 중 ${top.length - missingTop.length}개 보유`} />
-            <Metric label="더 배우면 좋은 스킬" value={`${missingTop.length}개`} tone="text-miss-text"
-              sub={`${fromUsers ? '동료' : '시장'} 상위 스킬 중 새로 익히면 좋은 것`} />
-            <Metric label="비교 기준" value={fromUsers ? `${comp.total_competitors ?? 0}명` : '공고 시장'}
-              sub={fromUsers
+            <Metric id="m-cov" label="스킬 커버리지" value={`${Math.round(comp.coverage_pct ?? 0)}%`} tone="text-brand-dark"
+              help={`${comp.coverage_basis ?? '상위 스킬'} ${covSkills.length}개 중 ${covSkills.filter((s) => mySkills.has(s)).length}개 보유 · ${fromUsers ? '많은 동료가 가진' : '많이 나오는'} 스킬일수록 크게 반영`} />
+            <Metric id="m-gap" label="더 배우면 좋은 스킬" value={`${missingTop.length}개`} tone="text-miss-text"
+              help={`${fromUsers ? '동료' : '시장'} 상위 스킬 중 새로 익히면 좋은 것`} />
+            <Metric id="m-base" alignRight label="비교 기준" value={fromUsers ? `${comp.total_competitors ?? 0}명` : '공고 시장'}
+              help={fromUsers
                 ? `같은 직군(${category}) 지원자, 나는 제외${comp.sample_users ? ` · 시연용 예시 지원자 ${comp.sample_users}명 포함` : ''}`
                 : '같은 직군 지원자가 5명 미만이라 국내 공고 분포로 비교'} />
           </section>
@@ -327,12 +328,28 @@ export default function Mentor() {
   )
 }
 
-function Metric({ label, value, sub, tone = 'text-ink' }) {
+/** 제목 옆 ? — 마우스를 올리거나 키보드로 고르면 설명이 뜬다 */
+function Help({ id, label = '설명', alignRight = false, children }) {
+  return (
+    <span className="group relative">
+      <button type="button" aria-label={label} aria-describedby={id}
+        className="flex h-5 w-5 items-center justify-center rounded-full border border-muted text-xs font-bold text-muted hover:text-body focus:text-body">?</button>
+      <span id={id} role="tooltip"
+        className={`pointer-events-none invisible absolute ${alignRight ? 'right-0' : 'left-0'} top-7 z-10 w-72 rounded-lg bg-body p-3 text-xs font-normal leading-relaxed text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100`}>
+        {children}
+      </span>
+    </span>
+  )
+}
+
+function Metric({ id, label, value, help, alignRight, tone = 'text-ink' }) {
   return (
     <div className="card p-5">
-      <p className="text-[13px] font-semibold text-muted">{label}</p>
+      <div className="flex items-center gap-2">
+        <p className="text-[13px] font-semibold text-muted">{label}</p>
+        <Help id={`${id}-help`} label={`${label} 설명`} alignRight={alignRight}>{help}</Help>
+      </div>
       <p className={`mt-2 text-[34px] font-bold leading-none tracking-tight ${tone}`}>{value}</p>
-      <p className="mt-2 text-sm leading-relaxed text-muted">{sub}</p>
     </div>
   )
 }
@@ -343,16 +360,7 @@ function Section({ id, title, sub, help, children }) {
       <div>
         <div className="flex items-center gap-2">
           <h2 id={`${id}-title`} className="text-xl font-bold">{title}</h2>
-          {help && (
-            <span className="group relative">
-              <button type="button" aria-label="점수 설명" aria-describedby={`${id}-help`}
-                className="flex h-5 w-5 items-center justify-center rounded-full border border-muted text-xs font-bold text-muted hover:text-body focus:text-body">?</button>
-              <span id={`${id}-help`} role="tooltip"
-                className="pointer-events-none invisible absolute left-0 top-7 z-10 w-72 rounded-lg bg-body p-3 text-xs leading-relaxed text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
-                {help}
-              </span>
-            </span>
-          )}
+          {help && <Help id={`${id}-help`} label="점수 설명">{help}</Help>}
         </div>
         {sub && <p className="mt-1.5 text-[15px] leading-relaxed text-muted">{sub}</p>}
       </div>
